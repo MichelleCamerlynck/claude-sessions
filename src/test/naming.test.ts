@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pickDisplayName } from '../naming';
+import { newestTitle, pickDisplayName } from '../naming';
 
 test('a rename from the list wins until the hook catches up', () => {
   const record = { name: 'new name', nameSetAt: '2026-09-30T10:00:05Z' };
@@ -24,4 +24,17 @@ test('without a rename the hook title is used', () => {
 
 test('nothing known means no name', () => {
   assert.equal(pickDisplayName({}, { updatedAt: '2026-09-30T10:00:00Z' }), undefined);
+});
+
+test('newestTitle prefers the more recent title', () => {
+  const hook = { title: 'from hook', updatedAt: '2026-09-30T10:00:00Z' };
+  const transcript = { title: 'renamed', updatedAt: '2026-09-30T10:01:00Z' };
+  assert.equal(newestTitle(hook, transcript), transcript);
+  assert.equal(newestTitle(transcript, hook), transcript);
+});
+
+test('newestTitle ignores entries without a title', () => {
+  const hook = { title: 'from hook', updatedAt: '2026-09-30T10:00:00Z' };
+  assert.equal(newestTitle<{ title?: string; updatedAt: string }>(hook, { updatedAt: '2026-09-30T11:00:00Z' }), hook);
+  assert.equal(newestTitle(undefined, hook), hook);
 });

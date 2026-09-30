@@ -7,6 +7,7 @@ import { claudeCommand, LaunchOptions } from './claudeCommand';
 import { SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { SessionsView } from './sessionsView';
 import { Tmux } from './tmux';
+import { recentTranscripts } from './transcripts';
 
 function defaultFolder(): string {
   const configured = vscode.workspace.getConfiguration('claudeSessions').get<string>('defaultFolder');
@@ -23,6 +24,13 @@ function listWorktrees(cwd: string): Promise<string[]> {
       resolve(stdout.split('\n').filter((line) => line.startsWith('worktree ')).map((line) => line.slice(9)));
     });
   });
+}
+
+function timeAgo(ms: number): string {
+  const minutes = Math.round((Date.now() - ms) / 60000);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
 }
 
 async function pickFolder(): Promise<string | undefined> {
@@ -93,6 +101,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onSession('claudeSessions.copyId', (id) => view.actions.copyId(id)),
     onSession('claudeSessions.stop', (id) => view.actions.stop(id)),
     onSession('claudeSessions.delete', (id) => view.actions.delete(id)),
+    onSession('claudeSessions.pickType', (id) => view.pickType(id)),
     ...statuses.map((status) => onSession(`claudeSessions.status.${status}`, (id) => view.actions.setStatus(id, status))),
     ...types.map(([key, type]) => onSession(`claudeSessions.type.${key}`, (id) => view.actions.setType(id, type))),
   );
@@ -112,7 +121,39 @@ export function activate(context: vscode.ExtensionContext): void {
       const prompt = await vscode.window.showInputBox({ prompt: 'First prompt for Claude' });
       if (prompt) await start(defaultFolder(), { prompt });
     }),
+    vscode.commands.registerCommand('claudeSessions.resumeExisting', () => resumeExisting()),
   );
+
+  const resumeExisting = async () => {
+    const known = new Set(store.all().map((record) => record.id));
+    const items = recentTranscripts(50)
+      .filter((transcript) => !known.has(transcript.id) && transcript.title && transcript.cwd)
+      .slice(0, 40)
+      .map((transcript) => ({
+        label: transcript.title!,
+        description: `${path.basename(transcript.cwd!)} · ${timeAgo(transcript.modifiedAt)}`,
+        detail: transcript.cwd,
+        transcript,
+      }));
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder: 'Resume a Claude session here. Close it in any other terminal first.',
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!picked) return;
+    const { id, cwd } = picked.transcript;
+    try {
+      await tmux.start(id, cwd!, claudeCommand(id, { resume: true }));
+    } catch (error) {
+      vscode.window.showErrorMessage(`Could not resume the session: ${(error as Error).message}`);
+      return;
+    }
+    store.create(id, cwd!);
+    await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
+    await view.select(id);
+  };
+
+  view.offerRestore(context.globalState);
 }
 
 export function deactivate(): void {}

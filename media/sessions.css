@@ -296,3 +296,8 @@ footer {
   border-radius: 3px;
 }
 .group-action:hover { text-decoration: underline; }
+
+.row.dragging { opacity: 0.5; }
+.row.drop-before { box-shadow: inset 0 2px 0 var(--vscode-focusBorder); }
+.row.drop-after { box-shadow: inset 0 -2px 0 var(--vscode-focusBorder); }
+.group.drop-into { outline: 1px dashed var(--vscode-focusBorder); outline-offset: -2px; }

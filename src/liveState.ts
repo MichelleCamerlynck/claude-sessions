@@ -8,6 +8,7 @@ export interface Live {
   state: LiveState;
   title?: string;
   updatedAt?: string;
+  transcriptPath?: string;
 }
 
 export const LIVE_DIR = path.join(os.homedir(), '.claude', 'vscode-sessions', 'live');
@@ -16,7 +17,7 @@ const STATES = new Set<LiveState>(['working', 'background', 'blocked', 'done', '
 export function readLive(sessionId: string, dir = LIVE_DIR): Live {
   try {
     const data = JSON.parse(fs.readFileSync(path.join(dir, `${sessionId}.json`), 'utf8'));
-    return { state: STATES.has(data.state) ? data.state : 'idle', title: data.title || undefined, updatedAt: data.updatedAt };
+    return { state: STATES.has(data.state) ? data.state : 'idle', title: data.title || undefined, updatedAt: data.updatedAt, transcriptPath: data.transcriptPath };
   } catch {
     return { state: 'idle' };
   }

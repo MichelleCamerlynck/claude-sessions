@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { reorder } from './ordering';
 
 export type SessionType = 'issue' | 'bug' | 'misc';
 export type SessionStatus = 'active' | 'waiting' | 'hold' | 'windingDown' | 'done';
@@ -17,6 +18,7 @@ export interface SessionRecord {
   statusChangedAt: string;
   windDownUntil?: string;
   nameSetAt?: string;
+  order?: number;
   [unknownField: string]: unknown;
 }
 
@@ -35,6 +37,15 @@ export class SessionStore {
         // A half-written or hand-edited file must not take the whole view down.
       }
     }
+    this.assignMissingOrder();
+  }
+
+  private assignMissingOrder(): void {
+    const missing = [...this.records.values()]
+      .filter((record) => record.order === undefined)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    let next = Math.max(-1, ...[...this.records.values()].map((record) => record.order ?? -1)) + 1;
+    for (const record of missing) this.write({ ...record, order: next++ });
   }
 
   onDidChange(listener: () => void): { dispose(): void } {
@@ -43,7 +54,9 @@ export class SessionStore {
   }
 
   all(): SessionRecord[] {
-    return [...this.records.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return [...this.records.values()].sort(
+      (a, b) => (a.order ?? 0) - (b.order ?? 0) || b.createdAt.localeCompare(a.createdAt),
+    );
   }
 
   get(id: string): SessionRecord | undefined {
@@ -60,6 +73,7 @@ export class SessionStore {
       cwd,
       createdAt: now,
       statusChangedAt: now,
+      order: Math.min(1, ...[...this.records.values()].map((existing) => existing.order ?? 0)) - 1,
     };
     this.write(record);
     return record;
@@ -69,6 +83,14 @@ export class SessionStore {
     const existing = this.records.get(id);
     if (!existing) return;
     this.write({ ...existing, ...changes });
+  }
+
+  move(id: string, beforeId: string | null): void {
+    const ids = reorder(this.all().map((record) => record.id), id, beforeId);
+    ids.forEach((recordId, index) => {
+      const record = this.records.get(recordId);
+      if (record && record.order !== index) this.write({ ...record, order: index });
+    });
   }
 
   delete(id: string): void {

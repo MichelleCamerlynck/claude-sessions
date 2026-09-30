@@ -9,6 +9,9 @@ Personal VS Code extension that manages Claude Code terminal sessions. Design an
 - `src/terminalManager.ts`: creates terminals, maps session id to terminal, builds the `claude` command
 - `src/sessionsView.ts`: the webview view provider and its message protocol
 - `media/sessions.js`, `media/sessions.css`: the webview UI (plain JS, no build step)
+- `src/tmux.ts`, `src/ptyBridge.ts`: the private tmux server and the pty that attaches the selected session to the xterm pane
+- `src/actions.ts`: status, type, notes, rename and delete operations
+- Pure logic, unit tested: `claudeCommand.ts`, `naming.ts`, `lifecycle.ts`, `ordering.ts`, `restore.ts`, `fileLinks.ts`, `transcripts.ts`, `liveState.ts`
 
 ## Commands
 

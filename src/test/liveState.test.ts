@@ -9,8 +9,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-sessions-live-'));
 const write = (id: string, content: string) => fs.writeFileSync(path.join(dir, `${id}.json`), content);
 
 test('reads the state and title the hook wrote', () => {
-  write('a', JSON.stringify({ state: 'blocked', title: 'pw-route', updatedAt: '2026-09-30T10:00:00Z' }));
-  assert.deepEqual(readLive('a', dir), { state: 'blocked', title: 'pw-route', updatedAt: '2026-09-30T10:00:00Z' });
+  const written = { state: 'blocked', title: 'pw-route', updatedAt: '2026-09-30T10:00:00Z', transcriptPath: '/t/a.jsonl' };
+  write('a', JSON.stringify(written));
+  assert.deepEqual(readLive('a', dir), written);
 });
 
 test('a missing file means idle', () => {

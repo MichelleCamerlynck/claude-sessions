@@ -54,6 +54,14 @@ export class Tmux {
     await this.run(['send-keys', '-t', sessionId, 'Enter']);
   }
 
+  async currentPath(sessionId: string): Promise<string | undefined> {
+    try {
+      return (await this.run(['display-message', '-p', '-t', sessionId, '#{pane_current_path}'])).trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async kill(sessionId: string): Promise<void> {
     await this.run(['kill-session', '-t', sessionId]).catch(() => undefined);
   }

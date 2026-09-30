@@ -123,6 +123,16 @@
         "command": "claudeSessions.type.none",
         "title": "No Type",
         "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.resumeExisting",
+        "title": "Resume a Claude Session\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.pickType",
+        "title": "Change Type\u2026",
+        "category": "Claude Sessions"
       }
     ],
     "configuration": {
@@ -138,6 +148,16 @@
           "default": 3,
           "minimum": 0.1,
           "description": "Hours without activity before a Winding down session is closed and marked Done."
+        },
+        "claudeSessions.restoreOnStartup": {
+          "type": "string",
+          "enum": [
+            "prompt",
+            "auto",
+            "never"
+          ],
+          "default": "prompt",
+          "description": "What to do with Active and Waiting sessions that are no longer running, for example after a reboot."
         }
       }
     },
@@ -272,6 +292,36 @@
       {
         "command": "claudeSessions.rename",
         "key": "f2",
+        "when": "focusedView == 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.newSession",
+        "key": "ctrl+alt+n",
+        "when": "focusedView == 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.status.hold",
+        "key": "ctrl+alt+h",
+        "when": "focusedView == 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.status.windingDown",
+        "key": "ctrl+alt+w",
+        "when": "focusedView == 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.status.done",
+        "key": "ctrl+alt+d",
+        "when": "focusedView == 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.status.active",
+        "key": "ctrl+alt+a",
+        "when": "focusedView == 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.pickType",
+        "key": "ctrl+alt+t",
         "when": "focusedView == 'claudeSessions.sessions'"
       }
     ]

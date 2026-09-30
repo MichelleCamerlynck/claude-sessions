@@ -38,6 +38,11 @@ let notesFor = null;
 let focusNotesFor = null;
 let notesCollapsed = saved.notesCollapsed ?? false;
 let renaming = null;
+let dragging = null;
+let linkRequest = 0;
+const linkCallbacks = new Map();
+const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT']);
+const FILE_PATTERN = /(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
 let notesTimer;
 let term;
 let fit;
@@ -112,6 +117,11 @@ function ensureTerminal(settings) {
   term.loadAddon(new ClipboardAddon.ClipboardAddon());
   term.open(document.getElementById('terminal'));
   term.onData((data) => post({ type: 'input', data }));
+  term.attachCustomKeyEventHandler((event) => {
+    const shortcut = event.key === 'F2' || (event.ctrlKey && event.altKey && SHORTCUT_CODES.has(event.code));
+    return !shortcut;
+  });
+  term.registerLinkProvider({ provideLinks: provideFileLinks });
   new ResizeObserver(() => sendSize()).observe(document.getElementById('terminal'));
   new MutationObserver(() => {
     term.options.theme = terminalTheme();
@@ -279,6 +289,79 @@ function renderChips() {
   );
 }
 
+function provideFileLinks(lineNumber, callback) {
+  const line = term.buffer.active.getLine(lineNumber - 1)?.translateToString(true) ?? '';
+  const matches = [...line.matchAll(FILE_PATTERN)].filter((match) => match[0].includes('/') || match[0].includes(':'));
+  if (!matches.length) return callback(undefined);
+  const requestId = ++linkRequest;
+  linkCallbacks.set(requestId, (valid) => {
+    const links = matches
+      .filter((match) => valid.includes(match[0]))
+      .map((match) => ({
+        text: match[0],
+        range: { start: { x: match.index + 1, y: lineNumber }, end: { x: match.index + match[0].length, y: lineNumber } },
+        activate: () => post({ type: 'openFile', text: match[0] }),
+      }));
+    callback(links.length ? links : undefined);
+  });
+  post({ type: 'checkLinks', requestId, candidates: [...new Set(matches.map((match) => match[0]))] });
+}
+
+function clearDropMarks() {
+  document.querySelectorAll('.drop-before, .drop-after, .drop-into').forEach((node) => {
+    node.classList.remove('drop-before', 'drop-after', 'drop-into');
+  });
+}
+
+function dropTarget(event, row) {
+  const rect = event.currentTarget.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  const index = rows.findIndex((candidate) => candidate.id === row.id);
+  return { after, beforeId: after ? rows[index + 1]?.id ?? null : row.id };
+}
+
+function makeDraggable(node, row) {
+  node.draggable = true;
+  node.addEventListener('dragstart', (event) => {
+    dragging = row.id;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', row.id);
+    node.classList.add('dragging');
+  });
+  node.addEventListener('dragend', () => {
+    dragging = null;
+    clearDropMarks();
+    render();
+  });
+  node.addEventListener('dragover', (event) => {
+    if (!dragging || dragging === row.id) return;
+    event.preventDefault();
+    clearDropMarks();
+    node.classList.add(dropTarget(event, row).after ? 'drop-after' : 'drop-before');
+  });
+  node.addEventListener('drop', (event) => {
+    if (!dragging || dragging === row.id) return;
+    event.preventDefault();
+    const { beforeId } = dropTarget(event, row);
+    post({ type: 'move', id: dragging, beforeId: beforeId === dragging ? null : beforeId, status: row.status });
+  });
+}
+
+function makeGroupDropTarget(header, group, members) {
+  header.addEventListener('dragover', (event) => {
+    if (!dragging) return;
+    event.preventDefault();
+    clearDropMarks();
+    header.classList.add('drop-into');
+  });
+  header.addEventListener('drop', (event) => {
+    if (!dragging) return;
+    event.preventDefault();
+    const first = members.find((member) => member.id !== dragging);
+    post({ type: 'move', id: dragging, beforeId: first?.id ?? null, status: group.status });
+  });
+}
+
 function renderRow(row) {
   const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}`);
   node.setAttribute('role', 'button');
@@ -326,11 +409,12 @@ function renderRow(row) {
     if (event.key === 'F2') startRename(row.id);
   });
   node.dataset.id = row.id;
+  makeDraggable(node, row);
   return node;
 }
 
 function render() {
-  if (renaming) return;
+  if (renaming || dragging) return;
   renderChips();
   const visible = rows.filter((row) => filter === null || row.type === filter);
   const children = [];
@@ -360,6 +444,7 @@ function render() {
       persist();
       render();
     });
+    makeGroupDropTarget(header, group, members);
     children.push(header);
     if (!collapsed[group.status]) children.push(...members.map(renderRow));
   }
@@ -397,6 +482,16 @@ window.addEventListener('message', (event) => {
     case 'openNotes':
       openNotes(message.id);
       break;
+    case 'linkResults':
+      linkCallbacks.get(message.requestId)?.(message.valid);
+      linkCallbacks.delete(message.requestId);
+      break;
+    case 'openTypeMenu': {
+      const row = rows.find((candidate) => candidate.id === message.id);
+      const badge = document.querySelector(`.row[data-id="${message.id}"] .badge`);
+      if (row && badge) openTypeMenu(row, badge);
+      break;
+    }
     case 'startRename':
       startRename(message.id);
       break;

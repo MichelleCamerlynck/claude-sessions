@@ -76,3 +76,35 @@ test('listeners hear every change', () => {
   store.delete('s1');
   assert.equal(calls, 3);
 });
+
+test('new sessions go to the top of the list', () => {
+  const store = new SessionStore(tempDir());
+  store.create('first', '/w');
+  store.create('second', '/w');
+  assert.deepEqual(store.all().map((record) => record.id), ['second', 'first']);
+});
+
+test('a manual order survives a reload', () => {
+  const dir = tempDir();
+  const store = new SessionStore(dir);
+  store.create('a', '/w');
+  store.create('b', '/w');
+  store.create('c', '/w');
+  store.move('c', null);
+  assert.deepEqual(store.all().map((record) => record.id), ['b', 'a', 'c']);
+  assert.deepEqual(new SessionStore(dir).all().map((record) => record.id), ['b', 'a', 'c']);
+});
+
+test('records from before ordering keep their newest-first order', () => {
+  const dir = tempDir();
+  const legacy = (id: string, createdAt: string) =>
+    fs.writeFileSync(
+      path.join(dir, `${id}.json`),
+      JSON.stringify({ version: 1, id, type: null, status: 'active', cwd: '/w', createdAt, statusChangedAt: createdAt }),
+    );
+  legacy('old', '2026-09-01T00:00:00Z');
+  legacy('new', '2026-09-02T00:00:00Z');
+  const store = new SessionStore(dir);
+  assert.deepEqual(store.all().map((record) => record.id), ['new', 'old']);
+  assert.equal(typeof JSON.parse(fs.readFileSync(path.join(dir, 'old.json'), 'utf8')).order, 'number');
+});
