@@ -4,7 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { claudeCommand, LaunchOptions } from './claudeCommand';
-import { SessionStatus, SessionStore, SessionType } from './sessionStore';
+import { findOrchaRoots, listOrchaItems } from './orcha';
+import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { SessionsView } from './sessionsView';
 import { Tmux } from './tmux';
 import { recentTranscripts } from './transcripts';
@@ -15,6 +16,14 @@ function defaultFolder(): string {
   const activeDocument = vscode.window.activeTextEditor?.document.uri;
   const activeFolder = activeDocument && vscode.workspace.getWorkspaceFolder(activeDocument);
   return (activeFolder ?? vscode.workspace.workspaceFolders?.[0])?.uri.fsPath ?? os.homedir();
+}
+
+function gitRoot(cwd: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd }, (error, stdout) => {
+      resolve(error ? undefined : stdout.trim().replace(/\/\.git$/, ''));
+    });
+  });
 }
 
 function listWorktrees(cwd: string): Promise<string[]> {
@@ -64,7 +73,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const view = new SessionsView(context.extensionUri, store, tmux, resume);
 
-  const start = async (cwd: string, options: LaunchOptions = {}) => {
+  const start = async (cwd: string, options: LaunchOptions = {}, extras: Partial<SessionRecord> = {}) => {
     const id = crypto.randomUUID();
     try {
       await tmux.start(id, cwd, claudeCommand(id, options));
@@ -73,6 +82,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     store.create(id, cwd);
+    if (Object.keys(extras).length) store.update(id, extras);
     await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
     await view.select(id);
   };
@@ -122,6 +132,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (prompt) await start(defaultFolder(), { prompt });
     }),
     vscode.commands.registerCommand('claudeSessions.resumeExisting', () => resumeExisting()),
+    vscode.commands.registerCommand('claudeSessions.newSessionForOrcha', () => sessionForOrcha()),
+    vscode.commands.registerCommand('claudeSessions.nextNeedingYou', () => view.jumpToNextNeedingYou()),
   );
 
   const resumeExisting = async () => {
@@ -151,6 +163,48 @@ export function activate(context: vscode.ExtensionContext): void {
     store.create(id, cwd!);
     await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
     await view.select(id);
+  };
+
+  const orchaRoots = async (): Promise<string[]> => {
+    const configured = vscode.workspace.getConfiguration('claudeSessions').get<string[]>('orchaRoots') ?? [];
+    if (configured.length) return configured.map((root) => root.replace(/^~(?=$|\/)/, os.homedir()));
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+    const repoRoots = await Promise.all(folders.map((folder) => gitRoot(folder)));
+    return [...new Set(repoRoots.filter((root): root is string => Boolean(root)).flatMap(findOrchaRoots))];
+  };
+
+  const sessionForOrcha = async () => {
+    const roots = await orchaRoots();
+    const items = roots.flatMap((root) => listOrchaItems(root).map((item) => ({ ...item, root })));
+    if (!items.length) {
+      vscode.window.showInformationMessage('No orcha items found. Set claudeSessions.orchaRoots to your orcha.local folders.');
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      items.map((item) => ({
+        label: item.slug,
+        description: [item.stage, item.updated].filter(Boolean).join(' · '),
+        detail: item.current,
+        item,
+      })),
+      { placeHolder: 'Start a session on an orcha item', matchOnDetail: true },
+    );
+    if (!picked) return;
+    const { slug, session, root } = picked.item;
+    const open = view.findOpenSession(slug, session);
+    if (open) {
+      if (!store.get(open)?.orchaSlug) store.update(open, { orchaSlug: slug });
+      await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
+      await view.select(open);
+      return;
+    }
+    const name = session || slug;
+    await start(path.resolve(root, '..', '..'), { name, prompt: `/orcha ${slug}` }, {
+      type: 'issue',
+      orchaSlug: slug,
+      name,
+      nameSetAt: new Date().toISOString(),
+    });
   };
 
   view.offerRestore(context.globalState);

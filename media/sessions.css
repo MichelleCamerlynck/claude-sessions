@@ -303,3 +303,17 @@ footer {
 .row.drop-before { box-shadow: inset 0 2px 0 var(--vscode-focusBorder); }
 .row.drop-after { box-shadow: inset 0 -2px 0 var(--vscode-focusBorder); }
 .group.drop-into { outline: 1px dashed var(--vscode-focusBorder); outline-offset: -2px; }
+
+.row.needs-you .name { font-weight: 600; }
+.row.needs-you::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--vscode-focusBorder);
+}
+.row.stale .meta { font-style: italic; color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }

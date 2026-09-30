@@ -21,3 +21,7 @@ test('first prompt survives the shell unchanged, quotes and all', () => {
   const echoed = execFileSync('/bin/sh', ['-c', command.replace(/^claude --session-id abc /, 'printf %s ')]).toString();
   assert.equal(echoed, prompt);
 });
+
+test('a session name is passed quoted', () => {
+  assert.equal(claudeCommand('abc', { name: "pw's route", prompt: '/orcha pw-route' }), `claude --session-id abc -n 'pw'\\''s route' '/orcha pw-route'`);
+});

@@ -133,6 +133,16 @@
         "command": "claudeSessions.pickType",
         "title": "Change Type\u2026",
         "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.newSessionForOrcha",
+        "title": "New Session for an Orcha Item\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.nextNeedingYou",
+        "title": "Jump to Next Session That Needs You",
+        "category": "Claude Sessions"
       }
     ],
     "configuration": {
@@ -158,6 +168,20 @@
           ],
           "default": "prompt",
           "description": "What to do with Active and Waiting sessions that are no longer running, for example after a reboot."
+        },
+        "claudeSessions.staleHours": {
+          "type": "number",
+          "default": 24,
+          "minimum": 1,
+          "description": "Hours without activity before an Active session suggests winding down."
+        },
+        "claudeSessions.orchaRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "orcha.local folders to list for 'Session for an orcha item'. Empty looks for .claude/orcha.local in the workspace repos."
         }
       }
     },
@@ -323,6 +347,10 @@
         "command": "claudeSessions.pickType",
         "key": "ctrl+alt+t",
         "when": "focusedView == 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.nextNeedingYou",
+        "key": "ctrl+alt+j"
       }
     ]
   },

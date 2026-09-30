@@ -19,6 +19,8 @@ export interface SessionRecord {
   windDownUntil?: string;
   nameSetAt?: string;
   order?: number;
+  seenAt?: string;
+  orchaSlug?: string;
   [unknownField: string]: unknown;
 }
 

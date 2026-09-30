@@ -43,7 +43,7 @@ let renaming = null;
 let dragging = null;
 let linkRequest = 0;
 const linkCallbacks = new Map();
-const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT']);
+const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT', 'KeyJ']);
 const MAC_EDITING_KEYS = [
   { meta: true, key: 'Backspace', send: '\x15' },
   { alt: true, key: 'Backspace', send: '\x17' },
@@ -167,14 +167,24 @@ function formatRemaining(ms) {
   return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }
 
+function formatIdle(since) {
+  const minutes = Math.floor((Date.now() - Date.parse(since)) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
 function meta(row) {
   if (!row.running) return 'Dormant · click to resume';
+  if (row.stale && row.activityAt) return `Idle ${formatIdle(row.activityAt)} · wind down?`;
   if (row.status === 'waiting' && row.statusReason) return `On: ${row.statusReason}`;
   if (row.status === 'windingDown' && row.windDownUntil) {
     return `Closes in ${formatRemaining(Date.parse(row.windDownUntil) - Date.now())} if untouched`;
   }
   const state = STATE_TEXT[row.state] ?? 'Running';
-  return row.type ? state : `${state} · no type yet`;
+  const idle = row.state !== 'working' && row.state !== 'background' && row.activityAt ? ` · idle ${formatIdle(row.activityAt)}` : '';
+  return row.type ? `${state}${idle}` : `${state}${idle} · no type yet`;
 }
 
 function dotClass(row) {
@@ -414,7 +424,7 @@ function makeGroupDropTarget(header, group, members) {
 }
 
 function renderRow(row) {
-  const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}`);
+  const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}${row.needsYou ? ' needs-you' : ''}${row.stale ? ' stale' : ''}`);
   node.setAttribute('role', 'button');
   node.tabIndex = 0;
   node.dataset.vscodeContext = JSON.stringify({ webviewSection: 'session', sessionId: row.id, preventDefaultContextMenuItems: true });

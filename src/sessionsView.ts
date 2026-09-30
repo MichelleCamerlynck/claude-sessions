@@ -2,6 +2,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { SessionActions } from './actions';
+import { AttentionInput, isStale, needsAttention, nextNeedingAttention } from './attention';
 import { resolveFileRef } from './fileLinks';
 import { effectiveState, interruptsTurn, windDownAction } from './lifecycle';
 import { Live, readLive } from './liveState';
@@ -81,6 +82,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   async select(id: string): Promise<void> {
     this.selected = id;
+    this.store.update(id, { seenAt: new Date().toISOString() });
     await this.refresh();
     if (!this.running.has(id)) {
       await this.resume(id);
@@ -98,6 +100,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.running = await this.tmux.running();
     this.live = new Map(this.store.all().map((record) => [record.id, readLive(record.id)]));
     this.watchTranscripts();
+    this.markSelectedSeen();
     await this.applyLifecycle(previous);
     this.flushRenames();
     this.render();
@@ -108,6 +111,48 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (!id || !interruptsTurn(keystroke, this.stateOf(id))) return;
     this.interruptedAt.set(id, new Date().toISOString());
     this.render();
+  }
+
+  private activityAt(id: string): string | undefined {
+    const times = [this.live.get(id)?.updatedAt, this.interruptedAt.get(id)].filter((time): time is string => Boolean(time));
+    return times.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  }
+
+  private markSelectedSeen(): void {
+    const id = this.selected;
+    if (!id || !this.view?.visible) return;
+    const activity = this.activityAt(id);
+    const seen = this.store.get(id)?.seenAt;
+    if (activity && (!seen || Date.parse(activity) > Date.parse(seen))) this.store.update(id, { seenAt: new Date().toISOString() });
+  }
+
+  private attentionInputs(): AttentionInput[] {
+    return this.store.all().map((record) => ({
+      id: record.id,
+      status: record.status,
+      running: this.running.has(record.id),
+      state: this.stateOf(record.id),
+      activityAt: this.activityAt(record.id),
+      seenAt: record.seenAt,
+    }));
+  }
+
+  findOpenSession(slug: string, sessionName: string | undefined): string | undefined {
+    const open = this.store.all().filter((record) => record.status !== 'done');
+    return (
+      open.find((record) => record.orchaSlug === slug)?.id ??
+      (sessionName ? open.find((record) => this.displayName(record.id) === sessionName)?.id : undefined)
+    );
+  }
+
+  async jumpToNextNeedingYou(): Promise<void> {
+    const next = nextNeedingAttention(this.attentionInputs(), this.selected);
+    if (!next) {
+      vscode.window.setStatusBarMessage('No Claude session needs you right now', 2500);
+      return;
+    }
+    await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
+    await this.select(next);
   }
 
   private scheduleRefresh(): void {
@@ -343,6 +388,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       { label: 'New session in folder…', command: 'claudeSessions.newSessionInFolder' },
       { label: 'New session in a new worktree…', command: 'claudeSessions.newSessionInWorktree' },
       { label: 'New session with a first prompt…', command: 'claudeSessions.newSessionWithPrompt' },
+      { label: 'Session for an orcha item…', command: 'claudeSessions.newSessionForOrcha' },
       { label: 'Resume a Claude session…', command: 'claudeSessions.resumeExisting' },
     ];
     const picked = await vscode.window.showQuickPick(choices, { placeHolder: 'Start a session' });
@@ -351,9 +397,16 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   private render(): void {
     if (!this.view) return;
+    const staleHours = vscode.workspace.getConfiguration('claudeSessions').get<number>('staleHours') ?? 24;
+    const now = Date.now();
+    const attention = new Map(this.attentionInputs().map((input) => [input.id, input]));
     const rows = this.store.all().map((record) => {
       const name = this.displayName(record.id);
+      const input = attention.get(record.id)!;
       return {
+        activityAt: input.activityAt,
+        needsYou: needsAttention(input, this.selected),
+        stale: record.status === 'active' && input.running && isStale(input.activityAt, now, staleHours),
         id: record.id,
         name: name ?? 'New session',
         named: name !== undefined,
@@ -368,6 +421,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
         selected: record.id === this.selected,
       };
     });
+    const count = rows.filter((row) => row.needsYou).length;
+    this.view.badge = count ? { value: count, tooltip: `${count} Claude session${count === 1 ? ' needs' : 's need'} you` } : undefined;
     this.view.webview.postMessage({ type: 'state', rows, terminal: this.terminalSettings() });
   }
 

@@ -2,6 +2,7 @@ export interface LaunchOptions {
   resume?: boolean;
   worktree?: boolean;
   prompt?: string;
+  name?: string;
 }
 
 export function shellQuote(value: string): string {
@@ -12,6 +13,7 @@ export function claudeCommand(sessionId: string, options: LaunchOptions = {}): s
   if (options.resume) return `claude --resume ${sessionId}`;
   const parts = ['claude', '--session-id', sessionId];
   if (options.worktree) parts.push('-w');
+  if (options.name) parts.push('-n', shellQuote(options.name));
   if (options.prompt) parts.push(shellQuote(options.prompt));
   return parts.join(' ');
 }
