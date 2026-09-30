@@ -49,6 +49,8 @@ const MAC_EDITING_KEYS = [
   { meta: true, key: 'ArrowRight', send: '\x05' },
   { alt: true, key: 'ArrowLeft', send: '\x1bb' },
   { alt: true, key: 'ArrowRight', send: '\x1bf' },
+  { meta: true, key: 'Enter', send: '\x1b\r' },
+  { shift: true, key: 'Enter', send: '\x1b\r' },
 ];
 
 function macEditingSequence(event) {
@@ -57,8 +59,8 @@ function macEditingSequence(event) {
       binding.key === event.key &&
       Boolean(binding.meta) === event.metaKey &&
       Boolean(binding.alt) === event.altKey &&
-      !event.ctrlKey &&
-      !event.shiftKey,
+      Boolean(binding.shift) === event.shiftKey &&
+      !event.ctrlKey,
   );
   return match?.send;
 }
@@ -181,11 +183,9 @@ function dotClass(row) {
 function hoverActions(row) {
   const bar = el('div', 'actions');
   const buttons = row.status === 'done' ? [
-    ['notes', 'Notes', () => openNotes(row.id)],
     ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })],
     ['delete', 'Delete for good', () => post({ type: 'delete', id: row.id })],
   ] : [
-    ['notes', 'Notes', () => openNotes(row.id)],
     row.status === 'hold'
       ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
       : ['hold', 'Put on hold', () => post({ type: 'setStatus', id: row.id, status: 'hold' })],
@@ -409,7 +409,14 @@ function renderRow(row) {
 
   const text = el('div', 'text');
   const name = el('span', `name${row.named ? '' : ' unnamed'}`, row.name);
-  if (row.notes) name.appendChild(svgIcon(ICONS.notes, 11, 'note-mark'));
+  if (row.notes) {
+    const mark = svgIcon(ICONS.notes, 11, 'note-mark');
+    mark.setAttribute('aria-label', 'Has notes');
+    const tip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    tip.textContent = 'Has notes';
+    mark.prepend(tip);
+    name.appendChild(mark);
+  }
   name.title = 'Double-click to rename';
   name.addEventListener('dblclick', (event) => {
     event.stopPropagation();
