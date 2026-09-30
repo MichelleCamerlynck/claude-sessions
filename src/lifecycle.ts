@@ -28,3 +28,9 @@ export function effectiveState(
   if (hookUpdatedAt && Date.parse(hookUpdatedAt) >= Date.parse(interruptedAt)) return hookState;
   return hookState === 'working' || hookState === 'blocked' ? 'interrupted' : hookState;
 }
+
+const INTERRUPT_KEYS = new Set(['\x1b', '\x03']);
+
+export function interruptsTurn(keystroke: string, state: LiveState | undefined): boolean {
+  return INTERRUPT_KEYS.has(keystroke) && (state === 'working' || state === 'blocked');
+}

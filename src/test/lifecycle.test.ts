@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { effectiveState, windDownAction } from '../lifecycle';
+import { effectiveState, interruptsTurn, windDownAction } from '../lifecycle';
 
 const now = Date.parse('2026-09-30T12:00:00Z');
 const windingDown = { status: 'windingDown', windDownUntil: '2026-09-30T14:00:00Z' };
@@ -42,4 +42,16 @@ test('a hook update after the interrupt wins', () => {
 test('without an interrupt the hook state stands', () => {
   assert.equal(effectiveState('working', '2026-09-30T10:00:00Z', undefined), 'working');
   assert.equal(effectiveState('background', '2026-09-30T10:00:00Z', '2026-09-30T10:00:05Z'), 'background');
+});
+
+test('Esc or Ctrl+C interrupt a working or blocked turn', () => {
+  assert.equal(interruptsTurn('\x1b', 'working'), true);
+  assert.equal(interruptsTurn('\x03', 'blocked'), true);
+});
+
+test('other keys, or keys while Claude is not busy, are not interrupts', () => {
+  assert.equal(interruptsTurn('a', 'working'), false);
+  assert.equal(interruptsTurn('\x1b[A', 'working'), false);
+  assert.equal(interruptsTurn('\x1b', 'done'), false);
+  assert.equal(interruptsTurn('\x03', undefined), false);
 });

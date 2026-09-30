@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { SessionActions } from './actions';
 import { resolveFileRef } from './fileLinks';
-import { effectiveState, windDownAction } from './lifecycle';
+import { effectiveState, interruptsTurn, windDownAction } from './lifecycle';
 import { Live, readLive } from './liveState';
 import { newestTitle, pickDisplayName } from './naming';
 import { sessionsToRestore } from './restore';
@@ -104,6 +104,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.watchTranscripts();
     await this.applyLifecycle(previous);
     this.flushRenames();
+    this.render();
+  }
+
+  private noteInterrupt(keystroke: string): void {
+    const id = this.bridge.attached;
+    if (!id || !interruptsTurn(keystroke, this.stateOf(id))) return;
+    this.interruptedAt.set(id, new Date().toISOString());
     this.render();
   }
 
@@ -257,6 +264,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         this.select(message.id);
         break;
       case 'input':
+        this.noteInterrupt(message.data);
         this.bridge.write(message.data);
         break;
       case 'resize':
