@@ -42,6 +42,26 @@ let dragging = null;
 let linkRequest = 0;
 const linkCallbacks = new Map();
 const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT']);
+const MAC_EDITING_KEYS = [
+  { meta: true, key: 'Backspace', send: '\x15' },
+  { alt: true, key: 'Backspace', send: '\x17' },
+  { meta: true, key: 'ArrowLeft', send: '\x01' },
+  { meta: true, key: 'ArrowRight', send: '\x05' },
+  { alt: true, key: 'ArrowLeft', send: '\x1bb' },
+  { alt: true, key: 'ArrowRight', send: '\x1bf' },
+];
+
+function macEditingSequence(event) {
+  const match = MAC_EDITING_KEYS.find(
+    (binding) =>
+      binding.key === event.key &&
+      Boolean(binding.meta) === event.metaKey &&
+      Boolean(binding.alt) === event.altKey &&
+      !event.ctrlKey &&
+      !event.shiftKey,
+  );
+  return match?.send;
+}
 const FILE_PATTERN = /(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
 let notesTimer;
 let term;
@@ -118,6 +138,14 @@ function ensureTerminal(settings) {
   term.open(document.getElementById('terminal'));
   term.onData((data) => post({ type: 'input', data }));
   term.attachCustomKeyEventHandler((event) => {
+    const sequence = macEditingSequence(event);
+    if (sequence) {
+      if (event.type === 'keydown') {
+        event.preventDefault();
+        post({ type: 'input', data: sequence });
+      }
+      return false;
+    }
     const shortcut = event.key === 'F2' || (event.ctrlKey && event.altKey && SHORTCUT_CODES.has(event.code));
     return !shortcut;
   });
