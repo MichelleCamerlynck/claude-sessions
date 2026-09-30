@@ -15,6 +15,7 @@ Personal VS Code extension that manages Claude Code terminal sessions. Design an
 ```bash
 npm install           # once
 npm run compile       # type-check and build to out/
+npm test              # unit tests plus tmux integration tests on a throwaway tmux server
 npm run install-local # compile, package claude-sessions.vsix, install into VS Code
 ```
 
@@ -31,3 +32,8 @@ After `install-local`, run "Developer: Reload Window" in VS Code.
 
 - **Live state comes from a Claude Code hook.** `~/.claude/claude-tab-state.sh` writes `~/.claude/vscode-sessions/live/<session-id>.json` (`state`, `title`, `updatedAt`) for sessions whose env has `CLAUDE_SESSIONS_ID`. Without it every row stays idle.
 - **tmux** must be on the PATH. Sessions run on a private server: `tmux -L claude-sessions`.
+
+## Tests
+
+- `node:test`, no framework. Pure logic lives in modules without a `vscode` import (`claudeCommand.ts`, `naming.ts`, `lifecycle.ts`, `liveState.ts`, `sessionStore.ts`) so it runs under plain Node.
+- The store and tmux wrapper are tested against a real temp folder and a real tmux server on a throwaway socket. Don't replace those with mocks.

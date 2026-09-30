@@ -281,7 +281,8 @@
     "compile": "npm run vendor && tsc -p .",
     "watch": "tsc -watch -p .",
     "package": "vsce package --no-dependencies --skip-license --allow-missing-repository -o claude-sessions.vsix",
-    "install-local": "npm run compile && npm run package && code --install-extension claude-sessions.vsix --force"
+    "install-local": "npm run compile && npm run package && code --install-extension claude-sessions.vsix --force",
+    "test": "tsc -p . && node --test \"out/test/**/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

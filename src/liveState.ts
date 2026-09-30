@@ -10,18 +10,18 @@ export interface Live {
   updatedAt?: string;
 }
 
-const LIVE_DIR = path.join(os.homedir(), '.claude', 'vscode-sessions', 'live');
+export const LIVE_DIR = path.join(os.homedir(), '.claude', 'vscode-sessions', 'live');
 const STATES = new Set<LiveState>(['working', 'background', 'blocked', 'done', 'idle']);
 
-export function readLive(sessionId: string): Live {
+export function readLive(sessionId: string, dir = LIVE_DIR): Live {
   try {
-    const data = JSON.parse(fs.readFileSync(path.join(LIVE_DIR, `${sessionId}.json`), 'utf8'));
+    const data = JSON.parse(fs.readFileSync(path.join(dir, `${sessionId}.json`), 'utf8'));
     return { state: STATES.has(data.state) ? data.state : 'idle', title: data.title || undefined, updatedAt: data.updatedAt };
   } catch {
     return { state: 'idle' };
   }
 }
 
-export function removeLive(sessionId: string): void {
-  fs.rmSync(path.join(LIVE_DIR, `${sessionId}.json`), { force: true });
+export function removeLive(sessionId: string, dir = LIVE_DIR): void {
+  fs.rmSync(path.join(dir, `${sessionId}.json`), { force: true });
 }

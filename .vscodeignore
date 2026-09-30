@@ -5,3 +5,4 @@ tsconfig.json
 AGENTS.md
 **/*.map
 .gitignore
+out/test/**

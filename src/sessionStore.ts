@@ -1,6 +1,5 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as vscode from 'vscode';
 
 export type SessionType = 'issue' | 'bug' | 'misc';
 export type SessionStatus = 'active' | 'waiting' | 'hold' | 'windingDown' | 'done';
@@ -23,8 +22,7 @@ export interface SessionRecord {
 
 export class SessionStore {
   private readonly records = new Map<string, SessionRecord>();
-  private readonly changed = new vscode.EventEmitter<void>();
-  readonly onDidChange = this.changed.event;
+  private readonly listeners = new Set<() => void>();
 
   constructor(private readonly dir: string) {
     fs.mkdirSync(dir, { recursive: true });
@@ -37,6 +35,11 @@ export class SessionStore {
         // A half-written or hand-edited file must not take the whole view down.
       }
     }
+  }
+
+  onDidChange(listener: () => void): { dispose(): void } {
+    this.listeners.add(listener);
+    return { dispose: () => this.listeners.delete(listener) };
   }
 
   all(): SessionRecord[] {
@@ -71,7 +74,7 @@ export class SessionStore {
   delete(id: string): void {
     if (!this.records.delete(id)) return;
     fs.rmSync(path.join(this.dir, `${id}.json`), { force: true });
-    this.changed.fire();
+    this.notify();
   }
 
   private write(record: SessionRecord): void {
@@ -79,6 +82,10 @@ export class SessionStore {
     const file = path.join(this.dir, `${record.id}.json`);
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(record, null, 2));
     fs.renameSync(`${file}.tmp`, file);
-    this.changed.fire();
+    this.notify();
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener();
   }
 }

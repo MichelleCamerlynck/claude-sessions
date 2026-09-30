@@ -1,0 +1,17 @@
+export interface LaunchOptions {
+  resume?: boolean;
+  worktree?: boolean;
+  prompt?: string;
+}
+
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export function claudeCommand(sessionId: string, options: LaunchOptions = {}): string {
+  if (options.resume) return `claude --resume ${sessionId}`;
+  const parts = ['claude', '--session-id', sessionId];
+  if (options.worktree) parts.push('-w');
+  if (options.prompt) parts.push(shellQuote(options.prompt));
+  return parts.join(' ');
+}

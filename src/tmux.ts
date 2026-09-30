@@ -9,10 +9,13 @@ export function tmuxEnv(): NodeJS.ProcessEnv {
 }
 
 export class Tmux {
-  constructor(private readonly configPath: string) {}
+  constructor(
+    private readonly configPath: string,
+    private readonly socket = SOCKET,
+  ) {}
 
   baseArgs(): string[] {
-    return ['-u', '-L', SOCKET, '-f', this.configPath];
+    return ['-u', '-L', this.socket, '-f', this.configPath];
   }
 
   private run(args: string[]): Promise<string> {

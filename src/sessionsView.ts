@@ -1,7 +1,9 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { SessionActions } from './actions';
+import { windDownAction } from './lifecycle';
 import { Live, readLive } from './liveState';
+import { pickDisplayName } from './naming';
 import { PtyBridge } from './ptyBridge';
 import { SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux } from './tmux';
@@ -87,17 +89,16 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private async applyLifecycle(previous: Map<string, Live>): Promise<void> {
     const now = Date.now();
     for (const record of this.store.all()) {
-      if (record.status !== 'windingDown') continue;
-      const before = previous.get(record.id)?.state;
-      const after = this.live.get(record.id)?.state;
-      if (after === 'working' && before !== undefined && before !== 'working') {
+      const action = windDownAction(record, previous.get(record.id)?.state, this.live.get(record.id)?.state, now);
+      if (action === 'reactivate') {
         await this.actions.setStatus(record.id, 'active', false);
-      } else if (record.windDownUntil && Date.parse(record.windDownUntil) <= now) {
+      } else if (action === 'close') {
         await this.actions.setStatus(record.id, 'done', false);
         this.live.delete(record.id);
       }
     }
   }
+
 
   startRename(id: string): void {
     this.view?.show(true);
@@ -122,14 +123,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
   private displayName(id: string): string | undefined {
-    const record = this.store.get(id);
-    const live = this.live.get(id);
-    const setByExtension = record?.name && record.nameSetAt;
-    if (setByExtension && (!live?.updatedAt || Date.parse(record.nameSetAt!) > Date.parse(live.updatedAt))) {
-      return record.name;
-    }
-    return live?.title ?? record?.name;
+    return pickDisplayName(this.store.get(id), this.live.get(id));
   }
+
 
   openNotes(id: string): void {
     this.view?.webview.postMessage({ type: 'openNotes', id });
