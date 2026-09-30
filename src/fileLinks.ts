@@ -16,10 +16,10 @@ export function parseFileRef(text: string): FileRef {
   };
 }
 
-export function resolveFileRef(text: string, cwd: string, isFile: (candidate: string) => boolean): FileRef | undefined {
+export function resolveFileRef(text: string, cwd: string, exists: (candidate: string) => boolean): FileRef | undefined {
   const ref = parseFileRef(text);
   if (!ref.file) return undefined;
   const expanded = ref.file.replace(/^~(?=\/)/, os.homedir());
   const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(cwd, expanded);
-  return isFile(absolute) ? { ...ref, file: absolute } : undefined;
+  return exists(absolute) ? { ...ref, file: absolute } : undefined;
 }

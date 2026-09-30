@@ -66,7 +66,7 @@ function macEditingSequence(event) {
   );
   return match?.send;
 }
-const FILE_PATTERN = /(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
+const FILE_PATTERN = /(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)+(?:[\w@+-][\w.@+-]*)?(?::\d+){0,2}|[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
 let notesTimer;
 let term;
 let fit;
@@ -322,9 +322,26 @@ function renderChips() {
   );
 }
 
+function logicalLine(lineNumber) {
+  const buffer = term.buffer.active;
+  let first = lineNumber - 1;
+  while (first > 0 && buffer.getLine(first)?.isWrapped) first--;
+  let last = lineNumber - 1;
+  while (buffer.getLine(last + 1)?.isWrapped) last++;
+  let text = '';
+  for (let row = first; row <= last; row++) {
+    text += buffer.getLine(row)?.translateToString(row === last) ?? '';
+  }
+  return { text, firstRow: first };
+}
+
+function cellAt(offset, firstRow) {
+  return { x: (offset % term.cols) + 1, y: firstRow + Math.floor(offset / term.cols) + 1 };
+}
+
 function provideFileLinks(lineNumber, callback) {
-  const line = term.buffer.active.getLine(lineNumber - 1)?.translateToString(true) ?? '';
-  const matches = [...line.matchAll(FILE_PATTERN)].filter((match) => match[0].includes('/') || match[0].includes(':'));
+  const { text, firstRow } = logicalLine(lineNumber);
+  const matches = [...text.matchAll(FILE_PATTERN)].filter((match) => match[0].includes('/') || match[0].includes(':'));
   if (!matches.length) return callback(undefined);
   const requestId = ++linkRequest;
   linkCallbacks.set(requestId, (valid) => {
@@ -332,9 +349,10 @@ function provideFileLinks(lineNumber, callback) {
       .filter((match) => valid.includes(match[0]))
       .map((match) => ({
         text: match[0],
-        range: { start: { x: match.index + 1, y: lineNumber }, end: { x: match.index + match[0].length, y: lineNumber } },
+        range: { start: cellAt(match.index, firstRow), end: cellAt(match.index + match[0].length - 1, firstRow) },
         activate: () => post({ type: 'openFile', text: match[0] }),
-      }));
+      }))
+      .filter((link) => link.range.start.y <= lineNumber && link.range.end.y >= lineNumber);
     callback(links.length ? links : undefined);
   });
   post({ type: 'checkLinks', requestId, candidates: [...new Set(matches.map((match) => match[0]))] });

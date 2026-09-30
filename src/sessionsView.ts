@@ -30,12 +30,8 @@ type ViewMessage =
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
   | { type: 'openFile'; text: string };
 
-function isFile(candidate: string): boolean {
-  try {
-    return fs.statSync(candidate).isFile();
-  } catch {
-    return false;
-  }
+function pathExists(candidate: string): boolean {
+  return fs.existsSync(candidate);
 }
 
 const POLL_MS = 2000;
@@ -315,15 +311,19 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   private async checkLinks(requestId: number, candidates: string[]): Promise<void> {
     const cwd = await this.linkFolder();
-    const valid = cwd ? candidates.filter((candidate) => resolveFileRef(candidate, cwd, isFile)) : [];
+    const valid = cwd ? candidates.filter((candidate) => resolveFileRef(candidate, cwd, pathExists)) : [];
     this.view?.webview.postMessage({ type: 'linkResults', requestId, valid });
   }
 
   private async openFile(text: string): Promise<void> {
     const cwd = await this.linkFolder();
-    const ref = cwd ? resolveFileRef(text, cwd, isFile) : undefined;
+    const ref = cwd ? resolveFileRef(text, cwd, pathExists) : undefined;
     if (!ref) {
       vscode.window.setStatusBarMessage(`File not found: ${text}`, 3000);
+      return;
+    }
+    if (fs.statSync(ref.file).isDirectory()) {
+      await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(ref.file));
       return;
     }
     const position = new vscode.Position(Math.max(0, (ref.line ?? 1) - 1), Math.max(0, (ref.column ?? 1) - 1));

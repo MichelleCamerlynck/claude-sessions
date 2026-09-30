@@ -1,5 +1,7 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { test } from 'node:test';
 import { parseFileRef, resolveFileRef } from '../fileLinks';
 
@@ -36,4 +38,12 @@ test('keeps absolute paths', () => {
 
 test('missing files are not links', () => {
   assert.equal(resolveFileRef('src/nope.py', '/work', () => false), undefined);
+});
+
+test('folders resolve too, trailing slash and all', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-sessions-links-'));
+  fs.mkdirSync(path.join(root, '.claude', 'orcha.local', 'item'), { recursive: true });
+  const ref = resolveFileRef('.claude/orcha.local/item/', root, fs.existsSync);
+  assert.equal(ref?.file, path.join(root, '.claude', 'orcha.local', 'item'));
+  assert.equal(resolveFileRef('.claude/nope/', root, fs.existsSync), undefined);
 });
