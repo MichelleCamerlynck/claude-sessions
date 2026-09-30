@@ -1,0 +1,430 @@
+const vscode = acquireVsCodeApi();
+
+const GROUPS = [
+  { status: 'active', label: 'Active' },
+  { status: 'waiting', label: 'Waiting' },
+  { status: 'windingDown', label: 'Winding down' },
+  { status: 'hold', label: 'On hold', collapsed: true },
+  { status: 'done', label: 'Done', collapsed: true },
+];
+const TYPES = [
+  { key: 'issue', label: 'Issue', letter: 'I' },
+  { key: 'bug', label: 'Bug', letter: 'B' },
+  { key: 'misc', label: 'Misc', letter: 'M' },
+];
+const STATE_TEXT = {
+  working: 'Working',
+  background: 'Background agent running',
+  blocked: 'Needs your input',
+  done: 'Turn done',
+  idle: 'Idle',
+};
+const ICONS = {
+  notes: 'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3 M5.5 8.5h5 M5.5 11h3.5',
+  hold: 'M6 4v8 M10 4v8',
+  windingDown: 'M4.5 2.5h7 M4.5 13.5h7 M5 2.5c0 3 6 3 6 5.5s-6 2.5-6 5.5 M11 2.5c0 3-6 3-6 5.5',
+  done: 'M3 8.5l3.2 3L13 4.5',
+  active: 'M5 3.5l7 4.5-7 4.5z',
+  delete: 'M3 4.5h10 M6.5 4.5V3h3v1.5 M4.5 4.5l.7 8.5h5.6l.7-8.5 M7 7v4 M9 7v4',
+};
+const ANSI = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'];
+
+const saved = vscode.getState() || {};
+let filter = saved.filter ?? null;
+let collapsed = saved.collapsed ?? Object.fromEntries(GROUPS.map((g) => [g.status, Boolean(g.collapsed)]));
+let rows = [];
+let lastRowsJson = '';
+let notesFor = null;
+let focusNotesFor = null;
+let notesCollapsed = saved.notesCollapsed ?? false;
+let renaming = null;
+let notesTimer;
+let term;
+let fit;
+let fontKey = '';
+
+const persist = () => vscode.setState({ filter, collapsed, notesCollapsed });
+const post = (message) => vscode.postMessage(message);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function svgIcon(d, size = 15, extraClass) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 16 16');
+  if (extraClass) svg.setAttribute('class', extraClass);
+  const pathNode = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  pathNode.setAttribute('d', d);
+  pathNode.setAttribute('fill', 'none');
+  pathNode.setAttribute('stroke', 'currentColor');
+  pathNode.setAttribute('stroke-width', '1.4');
+  pathNode.setAttribute('stroke-linecap', 'round');
+  svg.appendChild(pathNode);
+  return svg;
+}
+
+function cssVar(name, fallback) {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+function terminalTheme() {
+  const theme = {
+    background: cssVar('--vscode-terminal-background', cssVar('--vscode-panel-background', '#fdf6e3')),
+    foreground: cssVar('--vscode-terminal-foreground', cssVar('--vscode-foreground', '#073642')),
+    cursor: cssVar('--vscode-terminalCursor-foreground', cssVar('--vscode-terminal-foreground', '#073642')),
+    selectionBackground: cssVar('--vscode-terminal-selectionBackground', 'rgba(38, 139, 210, 0.3)'),
+  };
+  for (const color of ANSI) {
+    theme[color.toLowerCase()] = cssVar(`--vscode-terminal-ansi${color}`, undefined);
+    theme[`bright${color}`] = cssVar(`--vscode-terminal-ansiBright${color}`, undefined);
+  }
+  return theme;
+}
+
+function sendSize() {
+  if (!term || !fit) return;
+  fit.fit();
+  post({ type: 'resize', cols: term.cols, rows: term.rows });
+}
+
+function ensureTerminal(settings) {
+  const key = JSON.stringify(settings);
+  if (term) {
+    if (key !== fontKey) {
+      fontKey = key;
+      Object.assign(term.options, settings);
+      sendSize();
+    }
+    return;
+  }
+  fontKey = key;
+  term = new Terminal({ ...settings, theme: terminalTheme(), allowProposedApi: true, scrollback: 0 });
+  fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((_event, url) => post({ type: 'openLink', url })));
+  term.loadAddon(new ClipboardAddon.ClipboardAddon());
+  term.open(document.getElementById('terminal'));
+  term.onData((data) => post({ type: 'input', data }));
+  new ResizeObserver(() => sendSize()).observe(document.getElementById('terminal'));
+  new MutationObserver(() => {
+    term.options.theme = terminalTheme();
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  sendSize();
+}
+
+function formatRemaining(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60000));
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+function meta(row) {
+  if (!row.running) return 'Dormant · click to resume';
+  if (row.status === 'waiting' && row.statusReason) return `On: ${row.statusReason}`;
+  if (row.status === 'windingDown' && row.windDownUntil) {
+    return `Closes in ${formatRemaining(Date.parse(row.windDownUntil) - Date.now())} if untouched`;
+  }
+  const state = STATE_TEXT[row.state] ?? 'Running';
+  return row.type ? state : `${state} · no type yet`;
+}
+
+function dotClass(row) {
+  if (!row.running) return 'dormant';
+  return row.state ?? 'idle';
+}
+
+function hoverActions(row) {
+  const bar = el('div', 'actions');
+  const buttons = row.status === 'done' ? [
+    ['notes', 'Notes', () => openNotes(row.id)],
+    ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })],
+    ['delete', 'Delete for good', () => post({ type: 'delete', id: row.id })],
+  ] : [
+    ['notes', 'Notes', () => openNotes(row.id)],
+    row.status === 'hold'
+      ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
+      : ['hold', 'Put on hold', () => post({ type: 'setStatus', id: row.id, status: 'hold' })],
+    ['windingDown', 'Wind down: closes after a few hours without activity', () => post({ type: 'setStatus', id: row.id, status: 'windingDown' })],
+    ['done', 'Mark done and stop Claude', () => post({ type: 'setStatus', id: row.id, status: 'done' })],
+  ];
+  for (const [icon, label, run] of buttons) {
+    const button = el('button', 'icon-button');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.appendChild(svgIcon(ICONS[icon]));
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      run();
+    });
+    bar.appendChild(button);
+  }
+  return bar;
+}
+
+function openTypeMenu(row, anchor) {
+  const menu = document.getElementById('type-menu');
+  const options = [...TYPES, { key: null, label: 'No type', letter: '' }];
+  menu.replaceChildren(
+    ...options.map((option) => {
+      const item = el('button', `menu-item${row.type === option.key ? ' current' : ''}`);
+      item.appendChild(el('span', `badge ${option.key ?? 'none'}`, option.letter));
+      item.appendChild(el('span', 'menu-label', option.label));
+      item.addEventListener('click', (event) => {
+        event.stopPropagation();
+        closeTypeMenu();
+        post({ type: 'setType', id: row.id, value: option.key });
+      });
+      return item;
+    }),
+  );
+  const rect = anchor.getBoundingClientRect();
+  menu.style.left = `${rect.left}px`;
+  menu.style.top = `${rect.bottom + 4}px`;
+  menu.hidden = false;
+  menu.querySelector('button')?.focus();
+}
+
+function closeTypeMenu() {
+  document.getElementById('type-menu').hidden = true;
+}
+
+function openNotes(id) {
+  notesCollapsed = false;
+  persist();
+  focusNotesFor = id;
+  const row = rows.find((candidate) => candidate.id === id);
+  if (row?.selected) syncNotes(true);
+  else post({ type: 'select', id });
+}
+
+function flushNotes() {
+  clearTimeout(notesTimer);
+  if (notesFor) post({ type: 'saveNotes', id: notesFor, notes: document.getElementById('notes-text').value });
+}
+
+function syncNotes(forceFocus = false) {
+  const selected = rows.find((row) => row.selected);
+  const panel = document.getElementById('notes');
+  const text = document.getElementById('notes-text');
+  if (!selected) {
+    if (notesFor) flushNotes();
+    notesFor = null;
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  panel.classList.toggle('collapsed', notesCollapsed);
+  document.getElementById('notes-title').textContent = `Notes · ${selected.name}`;
+  if (notesFor !== selected.id) {
+    if (notesFor) flushNotes();
+    notesFor = selected.id;
+    text.value = selected.notes;
+  }
+  if (forceFocus || focusNotesFor === selected.id) {
+    focusNotesFor = null;
+    if (!notesCollapsed) text.focus();
+  }
+}
+
+function startRename(id) {
+  const row = rows.find((candidate) => candidate.id === id);
+  const nameNode = document.querySelector(`.row[data-id="${id}"] .name`);
+  if (!row || !nameNode) return;
+  renaming = id;
+  const input = el('input', 'rename-input');
+  input.value = row.named ? row.name : '';
+  input.placeholder = 'Name, or empty for Claude’s title';
+  input.setAttribute('aria-label', 'Session name');
+  let finished = false;
+  const finish = (save) => {
+    if (finished) return;
+    finished = true;
+    renaming = null;
+    if (save) post({ type: 'rename', id, name: input.value });
+    render();
+  };
+  input.addEventListener('click', (event) => event.stopPropagation());
+  input.addEventListener('dblclick', (event) => event.stopPropagation());
+  input.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') finish(true);
+    if (event.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+  nameNode.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+function renderChips() {
+  const chips = document.getElementById('chips');
+  const options = [{ key: null, label: 'All' }, ...TYPES];
+  chips.replaceChildren(
+    ...options.map((type) => {
+      const chip = el('button', `chip${filter === type.key ? ' on' : ''}`, type.label);
+      chip.addEventListener('click', () => {
+        filter = type.key;
+        persist();
+        render();
+      });
+      return chip;
+    }),
+  );
+}
+
+function renderRow(row) {
+  const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}`);
+  node.setAttribute('role', 'button');
+  node.tabIndex = 0;
+  node.dataset.vscodeContext = JSON.stringify({ webviewSection: 'session', sessionId: row.id, preventDefaultContextMenuItems: true });
+  node.appendChild(el('i', `dot ${dotClass(row)}`));
+
+  const letter = TYPES.find((type) => type.key === row.type)?.letter ?? '';
+  const badge = el('button', `badge ${row.type ?? 'none'}`, letter);
+  badge.title = 'Set type';
+  badge.setAttribute('aria-label', row.type ? `Type: ${row.type}. Change type` : 'Set type');
+  badge.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openTypeMenu(row, badge);
+  });
+  node.appendChild(badge);
+
+  const text = el('div', 'text');
+  const name = el('span', `name${row.named ? '' : ' unnamed'}`, row.name);
+  if (row.notes) name.appendChild(svgIcon(ICONS.notes, 11, 'note-mark'));
+  name.title = 'Double-click to rename';
+  name.addEventListener('dblclick', (event) => {
+    event.stopPropagation();
+    startRename(row.id);
+  });
+  text.appendChild(name);
+  text.appendChild(el('span', 'meta', meta(row)));
+  if (row.status === 'windingDown' && row.windDownUntil && row.statusChangedAt) {
+    const total = Date.parse(row.windDownUntil) - Date.parse(row.statusChangedAt);
+    const left = Date.parse(row.windDownUntil) - Date.now();
+    const bar = el('div', 'wind-bar');
+    const fill = el('div', 'wind-fill');
+    fill.style.width = `${Math.max(0, Math.min(100, (left / total) * 100))}%`;
+    bar.appendChild(fill);
+    text.appendChild(bar);
+  }
+  node.appendChild(text);
+  node.appendChild(hoverActions(row));
+
+  const select = () => post({ type: 'select', id: row.id });
+  node.addEventListener('click', select);
+  node.addEventListener('keydown', (event) => {
+    if (event.target !== node) return;
+    if (event.key === 'Enter' || event.key === ' ') select();
+    if (event.key === 'F2') startRename(row.id);
+  });
+  node.dataset.id = row.id;
+  return node;
+}
+
+function render() {
+  if (renaming) return;
+  renderChips();
+  const visible = rows.filter((row) => filter === null || row.type === filter);
+  const children = [];
+  for (const group of GROUPS) {
+    const members = visible.filter((row) => row.status === group.status);
+    if (!members.length) continue;
+    const header = el('button', `group${collapsed[group.status] ? ' collapsed' : ''}`);
+    header.appendChild(svgIcon('M4 6l4 4 4-4', 10, 'chev'));
+    header.appendChild(document.createTextNode(group.label));
+    header.appendChild(el('span', 'count', String(members.length)));
+    if (group.status === 'done') {
+      const clear = el('span', 'group-action', 'Clear all');
+      clear.setAttribute('role', 'button');
+      clear.tabIndex = 0;
+      const run = (event) => {
+        event.stopPropagation();
+        post({ type: 'clearDone' });
+      };
+      clear.addEventListener('click', run);
+      clear.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') run(event);
+      });
+      header.appendChild(clear);
+    }
+    header.addEventListener('click', () => {
+      collapsed[group.status] = !collapsed[group.status];
+      persist();
+      render();
+    });
+    children.push(header);
+    if (!collapsed[group.status]) children.push(...members.map(renderRow));
+  }
+  if (!children.length) children.push(el('div', 'empty', 'No sessions yet. Start one above.'));
+  document.getElementById('groups').replaceChildren(...children);
+
+  const hasSelection = rows.some((row) => row.selected && row.running);
+  document.getElementById('placeholder').hidden = hasSelection;
+  document.getElementById('terminal').classList.toggle('hidden', !hasSelection);
+  syncNotes();
+}
+
+window.addEventListener('message', (event) => {
+  const message = event.data;
+  switch (message.type) {
+    case 'state': {
+      ensureTerminal(message.terminal);
+      const json = JSON.stringify(message.rows);
+      if (json === lastRowsJson) break;
+      lastRowsJson = json;
+      rows = message.rows;
+      render();
+      sendSize();
+      break;
+    }
+    case 'output':
+      term?.write(message.data);
+      break;
+    case 'reset':
+      term?.reset();
+      break;
+    case 'focusTerminal':
+      term?.focus();
+      break;
+    case 'openNotes':
+      openNotes(message.id);
+      break;
+    case 'startRename':
+      startRename(message.id);
+      break;
+  }
+});
+
+document.getElementById('new').addEventListener('click', () => post({ type: 'newSession' }));
+document.getElementById('more').addEventListener('click', () => post({ type: 'newSessionMenu' }));
+document.getElementById('notes-toggle').addEventListener('click', () => {
+  notesCollapsed = !notesCollapsed;
+  persist();
+  syncNotes(!notesCollapsed);
+});
+document.getElementById('notes-text').addEventListener('input', () => {
+  clearTimeout(notesTimer);
+  notesTimer = setTimeout(flushNotes, 500);
+});
+document.getElementById('notes-text').addEventListener('blur', flushNotes);
+document.addEventListener('click', (event) => {
+  if (!document.getElementById('type-menu').contains(event.target)) closeTypeMenu();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  closeTypeMenu();
+});
+setInterval(() => {
+  if (rows.some((row) => row.status === 'windingDown')) render();
+}, 60000);
+
+render();
+post({ type: 'ready' });

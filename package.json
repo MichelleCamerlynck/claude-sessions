@@ -1,0 +1,296 @@
+{
+  "name": "claude-sessions",
+  "displayName": "Claude Sessions",
+  "description": "Manage Claude Code terminal sessions: status groups, one-click new sessions, restore after reboot.",
+  "publisher": "chelle",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "claudeSessions",
+          "title": "Claude Sessions",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "claudeSessions": [
+        {
+          "type": "webview",
+          "id": "claudeSessions.sessions",
+          "name": "Claude Sessions"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "claudeSessions.newSession",
+        "title": "New Session",
+        "category": "Claude Sessions",
+        "icon": "$(add)"
+      },
+      {
+        "command": "claudeSessions.newSessionInFolder",
+        "title": "New Session in Folder\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.newSessionInWorktree",
+        "title": "New Session in a New Worktree\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.newSessionWithPrompt",
+        "title": "New Session with a First Prompt\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.rename",
+        "title": "Rename\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.editNotes",
+        "title": "Edit Notes\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.copyId",
+        "title": "Copy Session ID",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.stop",
+        "title": "Stop Claude, Keep Session",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.delete",
+        "title": "Delete Session\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.status.active",
+        "title": "Active",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.status.waiting",
+        "title": "Waiting\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.status.hold",
+        "title": "On Hold",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.status.windingDown",
+        "title": "Winding Down",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.status.done",
+        "title": "Done",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.type.issue",
+        "title": "Issue",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.type.bug",
+        "title": "Bug",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.type.misc",
+        "title": "Misc",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.type.none",
+        "title": "No Type",
+        "category": "Claude Sessions"
+      }
+    ],
+    "configuration": {
+      "title": "Claude Sessions",
+      "properties": {
+        "claudeSessions.defaultFolder": {
+          "type": "string",
+          "default": "",
+          "description": "Folder new sessions start in. Empty uses the first workspace folder."
+        },
+        "claudeSessions.windDownHours": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0.1,
+          "description": "Hours without activity before a Winding down session is closed and marked Done."
+        }
+      }
+    },
+    "submenus": [
+      {
+        "id": "claudeSessions.statusMenu",
+        "label": "Set Status"
+      },
+      {
+        "id": "claudeSessions.typeMenu",
+        "label": "Change Type"
+      }
+    ],
+    "menus": {
+      "webview/context": [
+        {
+          "command": "claudeSessions.rename",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "claudeSessions.editNotes",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "1_edit@2"
+        },
+        {
+          "submenu": "claudeSessions.statusMenu",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "2_mark@1"
+        },
+        {
+          "submenu": "claudeSessions.typeMenu",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "2_mark@2"
+        },
+        {
+          "command": "claudeSessions.copyId",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "3_misc@1"
+        },
+        {
+          "command": "claudeSessions.stop",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "4_end@1"
+        },
+        {
+          "command": "claudeSessions.delete",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "4_end@2"
+        }
+      ],
+      "claudeSessions.statusMenu": [
+        {
+          "command": "claudeSessions.status.active",
+          "group": "1@0"
+        },
+        {
+          "command": "claudeSessions.status.waiting",
+          "group": "1@1"
+        },
+        {
+          "command": "claudeSessions.status.hold",
+          "group": "1@2"
+        },
+        {
+          "command": "claudeSessions.status.windingDown",
+          "group": "1@3"
+        },
+        {
+          "command": "claudeSessions.status.done",
+          "group": "1@4"
+        }
+      ],
+      "claudeSessions.typeMenu": [
+        {
+          "command": "claudeSessions.type.issue",
+          "group": "1@0"
+        },
+        {
+          "command": "claudeSessions.type.bug",
+          "group": "1@1"
+        },
+        {
+          "command": "claudeSessions.type.misc",
+          "group": "1@2"
+        },
+        {
+          "command": "claudeSessions.type.none",
+          "group": "1@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "claudeSessions.status.active",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.status.waiting",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.status.hold",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.status.windingDown",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.status.done",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.type.issue",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.type.bug",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.type.misc",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.type.none",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "claudeSessions.rename",
+        "key": "f2",
+        "when": "focusedView == 'claudeSessions.sessions'"
+      }
+    ]
+  },
+  "scripts": {
+    "vendor": "mkdir -p media/vendor && cp node_modules/@xterm/xterm/lib/xterm.js node_modules/@xterm/xterm/css/xterm.css node_modules/@xterm/addon-fit/lib/addon-fit.js node_modules/@xterm/addon-web-links/lib/addon-web-links.js node_modules/@xterm/addon-clipboard/lib/addon-clipboard.js media/vendor/",
+    "compile": "npm run vendor && tsc -p .",
+    "watch": "tsc -watch -p .",
+    "package": "vsce package --no-dependencies --skip-license --allow-missing-repository -o claude-sessions.vsix",
+    "install-local": "npm run compile && npm run package && code --install-extension claude-sessions.vsix --force"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.95.0",
+    "@vscode/vsce": "^3.2.0",
+    "@xterm/addon-clipboard": "^0.2.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
+    "typescript": "^5.6.0"
+  }
+}

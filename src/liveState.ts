@@ -1,0 +1,27 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+export type LiveState = 'working' | 'background' | 'blocked' | 'done' | 'idle';
+
+export interface Live {
+  state: LiveState;
+  title?: string;
+  updatedAt?: string;
+}
+
+const LIVE_DIR = path.join(os.homedir(), '.claude', 'vscode-sessions', 'live');
+const STATES = new Set<LiveState>(['working', 'background', 'blocked', 'done', 'idle']);
+
+export function readLive(sessionId: string): Live {
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(LIVE_DIR, `${sessionId}.json`), 'utf8'));
+    return { state: STATES.has(data.state) ? data.state : 'idle', title: data.title || undefined, updatedAt: data.updatedAt };
+  } catch {
+    return { state: 'idle' };
+  }
+}
+
+export function removeLive(sessionId: string): void {
+  fs.rmSync(path.join(LIVE_DIR, `${sessionId}.json`), { force: true });
+}
