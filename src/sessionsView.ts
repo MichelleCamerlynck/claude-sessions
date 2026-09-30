@@ -3,11 +3,11 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { SessionActions } from './actions';
 import { resolveFileRef } from './fileLinks';
-import { windDownAction } from './lifecycle';
+import { effectiveState, windDownAction } from './lifecycle';
 import { Live, readLive } from './liveState';
 import { newestTitle, pickDisplayName } from './naming';
 import { sessionsToRestore } from './restore';
-import { lastCustomTitle, readRange } from './transcripts';
+import { containsInterrupt, lastCustomTitle, readRange } from './transcripts';
 import { PtyBridge } from './ptyBridge';
 import { SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux } from './tmux';
@@ -49,6 +49,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private running = new Set<string>();
   private readonly transcriptOffsets = new Map<string, number>();
   private readonly renamedInClaude = new Map<string, Live>();
+  private readonly interruptedAt = new Map<string, string>();
   private refreshQueued?: NodeJS.Timeout;
   private readonly pendingRenames = new Map<string, string>();
   private selected?: string;
@@ -115,7 +116,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
   private stateOf(id: string) {
-    return this.running.has(id) ? this.live.get(id)?.state : undefined;
+    if (!this.running.has(id)) return undefined;
+    const live = this.live.get(id);
+    return effectiveState(live?.state, live?.updatedAt, this.interruptedAt.get(id));
   }
 
   private watchTranscripts(): void {
@@ -131,8 +134,11 @@ export class SessionsView implements vscode.WebviewViewProvider {
       const offset = this.transcriptOffsets.get(id);
       this.transcriptOffsets.set(id, size);
       if (offset === undefined || size <= offset) continue;
-      const title = lastCustomTitle(readRange(file, offset, size));
-      if (title) this.renamedInClaude.set(id, { state: 'idle', title, updatedAt: new Date().toISOString() });
+      const chunk = readRange(file, offset, size);
+      const now = new Date().toISOString();
+      const title = lastCustomTitle(chunk);
+      if (title) this.renamedInClaude.set(id, { state: 'idle', title, updatedAt: now });
+      if (containsInterrupt(chunk)) this.interruptedAt.set(id, now);
     }
   }
 
@@ -409,6 +415,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         <span><i class="dot working"></i>working</span>
         <span><i class="dot blocked"></i>blocked</span>
         <span><i class="dot done"></i>turn done</span>
+        <span><i class="dot interrupted"></i>interrupted</span>
         <span><i class="dot background"></i>background</span>
         <span><i class="dot idle"></i>idle</span>
       </div>

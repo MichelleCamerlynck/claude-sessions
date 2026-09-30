@@ -18,3 +18,13 @@ export function windDownAction(
   if (record.windDownUntil && Date.parse(record.windDownUntil) <= now) return 'close';
   return undefined;
 }
+
+export function effectiveState(
+  hookState: LiveState | undefined,
+  hookUpdatedAt: string | undefined,
+  interruptedAt: string | undefined,
+): LiveState | undefined {
+  if (!hookState || !interruptedAt) return hookState;
+  if (hookUpdatedAt && Date.parse(hookUpdatedAt) >= Date.parse(interruptedAt)) return hookState;
+  return hookState === 'working' || hookState === 'blocked' ? 'interrupted' : hookState;
+}

@@ -87,3 +87,12 @@ export function recentTranscripts(limit: number, dir = PROJECTS_DIR): RecentTran
     ...summarizeTranscript(readRange(file, Math.max(0, size - 256 * 1024), size)),
   }));
 }
+
+export function containsInterrupt(text: string): boolean {
+  return parseLines(text).some((entry) => {
+    if (entry.type !== 'user') return false;
+    const content = (entry.message as { content?: unknown } | undefined)?.content;
+    const parts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.map((part) => part?.text) : [];
+    return parts.some((part) => typeof part === 'string' && part.startsWith('[Request interrupted by user'));
+  });
+}

@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { lastCustomTitle, readRange, recentTranscripts, summarizeTranscript } from '../transcripts';
+import { containsInterrupt, lastCustomTitle, readRange, recentTranscripts, summarizeTranscript } from '../transcripts';
 
 const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
 
@@ -58,4 +58,17 @@ test('recentTranscripts lists sessions newest first with their summaries', () =>
 
 test('a missing projects folder means no sessions', () => {
   assert.deepEqual(recentTranscripts(10, path.join(os.tmpdir(), 'does-not-exist-claude-sessions')), []);
+});
+
+test('detects an interrupt entry, with or without a tool', () => {
+  const interrupt = (text: string) => lines({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
+  assert.equal(containsInterrupt(interrupt('[Request interrupted by user]')), true);
+  assert.equal(containsInterrupt(interrupt('[Request interrupted by user for tool use]')), true);
+});
+
+test('a prompt that merely mentions an interrupt is not one', () => {
+  const quoted = lines({ type: 'user', message: { role: 'user', content: 'why does [Request interrupted by user] show up?' } });
+  const assistant = lines({ type: 'assistant', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  assert.equal(containsInterrupt(quoted), false);
+  assert.equal(containsInterrupt(assistant), false);
 });

@@ -17,6 +17,7 @@ const STATE_TEXT = {
   background: 'Background agent running',
   blocked: 'Needs your input',
   done: 'Turn done',
+  interrupted: 'Interrupted',
   idle: 'Idle',
 };
 const ICONS = {

@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { windDownAction } from '../lifecycle';
+import { effectiveState, windDownAction } from '../lifecycle';
 
 const now = Date.parse('2026-09-30T12:00:00Z');
 const windingDown = { status: 'windingDown', windDownUntil: '2026-09-30T14:00:00Z' };
@@ -28,4 +28,18 @@ test('the session closes once the deadline passes', () => {
 
 test('before the deadline nothing happens', () => {
   assert.equal(windDownAction(windingDown, 'idle', 'idle', now), undefined);
+});
+
+test('an interrupt after the last hook update shows as interrupted', () => {
+  assert.equal(effectiveState('working', '2026-09-30T10:00:00Z', '2026-09-30T10:00:05Z'), 'interrupted');
+  assert.equal(effectiveState('blocked', '2026-09-30T10:00:00Z', '2026-09-30T10:00:05Z'), 'interrupted');
+});
+
+test('a hook update after the interrupt wins', () => {
+  assert.equal(effectiveState('working', '2026-09-30T10:01:00Z', '2026-09-30T10:00:05Z'), 'working');
+});
+
+test('without an interrupt the hook state stands', () => {
+  assert.equal(effectiveState('working', '2026-09-30T10:00:00Z', undefined), 'working');
+  assert.equal(effectiveState('background', '2026-09-30T10:00:00Z', '2026-09-30T10:00:05Z'), 'background');
 });

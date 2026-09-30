@@ -4,6 +4,7 @@
   --done: #6f7f00;
   --background: #1f8a82;
   --idle: #7b8c92;
+  --interrupted: #b58900;
   --issue: #5b5fb0;
   --bug: #b0421a;
   --misc: #5d6f76;
@@ -123,6 +124,7 @@ button { font-family: inherit; }
 .dot.done { background: var(--done); }
 .dot.background { border: 2px solid var(--background); }
 .dot.idle { border: 1.5px solid var(--idle); }
+.dot.interrupted { border: 2.5px solid var(--interrupted); }
 .dot.dormant { border: 1.5px dashed var(--idle); }
 
 .badge {
