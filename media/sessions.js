@@ -23,6 +23,7 @@ const STATE_TEXT = {
 const ICONS = {
   notes: 'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3 M5.5 8.5h5 M5.5 11h3.5',
   hold: 'M6 4v8 M10 4v8',
+  waiting: 'M3 3.5h10v7H7.5l-3 2.5v-2.5H3z M6 7h.01 M8 7h.01 M10 7h.01',
   windingDown: 'M4.5 2.5h7 M4.5 13.5h7 M5 2.5c0 3 6 3 6 5.5s-6 2.5-6 5.5 M11 2.5c0 3-6 3-6 5.5',
   done: 'M3 8.5l3.2 3L13 4.5',
   active: 'M5 3.5l7 4.5-7 4.5z',
@@ -189,7 +190,10 @@ function hoverActions(row) {
   ] : [
     row.status === 'hold'
       ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
-      : ['hold', 'Put on hold', () => post({ type: 'setStatus', id: row.id, status: 'hold' })],
+      : ['hold', 'Put on hold: park it for later', () => post({ type: 'setStatus', id: row.id, status: 'hold' })],
+    row.status === 'waiting'
+      ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
+      : ['waiting', 'Waiting on someone or something', () => post({ type: 'setStatus', id: row.id, status: 'waiting' })],
     ['windingDown', 'Wind down: closes after a few hours without activity', () => post({ type: 'setStatus', id: row.id, status: 'windingDown' })],
     ['done', 'Mark done and stop Claude', () => post({ type: 'setStatus', id: row.id, status: 'done' })],
   ];
