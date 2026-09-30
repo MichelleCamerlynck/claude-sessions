@@ -178,7 +178,10 @@ function formatIdle(since) {
 function meta(row) {
   if (!row.running) return 'Dormant · click to resume';
   if (row.stale && row.activityAt) return `Idle ${formatIdle(row.activityAt)} · wind down?`;
-  if (row.status === 'waiting' && row.statusReason) return `On: ${row.statusReason}`;
+  if (row.status === 'waiting') {
+    const waited = row.statusChangedAt ? ` · ${formatIdle(row.statusChangedAt)}` : '';
+    return row.statusReason ? `On: ${row.statusReason}${waited}` : `Waiting${waited}`;
+  }
   if (row.status === 'windingDown' && row.windDownUntil) {
     return `Closes in ${formatRemaining(Date.parse(row.windDownUntil) - Date.now())} if untouched`;
   }
