@@ -176,6 +176,9 @@ button { font-family: inherit; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.meta-split { display: flex; min-width: 0; }
+.meta-main { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta-tail { flex-shrink: 0; white-space: nowrap; }
 .dormant-row .name { color: var(--vscode-descriptionForeground); }
 
 .empty { padding: 16px 12px; color: var(--vscode-descriptionForeground); font-size: 12px; }

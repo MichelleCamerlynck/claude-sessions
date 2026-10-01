@@ -182,7 +182,7 @@ function meta(row) {
   if (row.stale && row.activityAt) return `Idle ${formatIdle(row.activityAt)} · wind down?`;
   if (row.status === 'waiting') {
     const waited = row.statusChangedAt ? ` · ${formatIdle(row.statusChangedAt)}` : '';
-    return row.statusReason ? `On: ${row.statusReason}${waited}` : `Waiting${waited}`;
+    return row.statusReason ? [`On: ${row.statusReason}`, waited] : ['Waiting', waited];
   }
   if (row.status === 'windingDown' && row.windDownUntil) {
     return `Closes in ${formatRemaining(Date.parse(row.windDownUntil) - Date.now())} if untouched`;
@@ -190,6 +190,15 @@ function meta(row) {
   const state = STATE_TEXT[row.state] ?? 'Running';
   const idle = row.state !== 'working' && row.state !== 'background' && row.activityAt ? ` · idle ${formatIdle(row.activityAt)}` : '';
   return row.type ? `${state}${idle}` : `${state}${idle} · no type yet`;
+}
+
+function metaElement(content) {
+  if (typeof content === 'string') return el('span', 'meta', content);
+  const [main, tail] = content;
+  const node = el('span', 'meta meta-split');
+  node.appendChild(el('span', 'meta-main', main));
+  node.appendChild(el('span', 'meta-tail', tail));
+  return node;
 }
 
 function dotClass(row) {
@@ -522,7 +531,7 @@ function renderRow(row) {
     startRename(row.id);
   });
   text.appendChild(name);
-  text.appendChild(el('span', 'meta', meta(row)));
+  text.appendChild(metaElement(meta(row)));
   if (row.status === 'windingDown' && row.windDownUntil && row.statusChangedAt) {
     const total = Date.parse(row.windDownUntil) - Date.parse(row.statusChangedAt);
     const left = Date.parse(row.windDownUntil) - Date.now();
