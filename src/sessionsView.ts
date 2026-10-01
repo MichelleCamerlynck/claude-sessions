@@ -8,7 +8,8 @@ import { resolveFileRef } from './fileLinks';
 import { effectiveState, interruptsTurn, windDownAction } from './lifecycle';
 import { Live, readLive } from './liveState';
 import { autoName, autoNameChange, newestTitle, pickDisplayName } from './naming';
-import { typeChange } from './autoType';
+import { typeChange, wantsInferredType } from './autoType';
+import { buildNamingPrompt, createdSinceNaming, NamingReply, parseNamingReply, recentManualNames, runNamer } from './claudeNamer';
 import {
   collectOrchaMentions,
   emptyOrchaMentions,
@@ -21,7 +22,16 @@ import {
   readOrchaItem,
 } from './orcha';
 import { sessionsToRestore } from './restore';
-import { containsInterrupt, findTranscript, firstPrompt, lastCustomTitle, readLinesFrom, readRange, titleSources } from './transcripts';
+import {
+  containsInterrupt,
+  findTranscript,
+  firstExchange,
+  firstTaskPrompt,
+  lastCustomTitle,
+  readLinesFrom,
+  readRange,
+  titleSources,
+} from './transcripts';
 import { PtyBridge } from './ptyBridge';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux } from './tmux';
@@ -48,8 +58,12 @@ function isTyped(record: SessionRecord): boolean {
 }
 
 function wantsLabels(record: SessionRecord): boolean {
-  const named = Boolean(record.name && record.nameSetAt) || record.nameAuto === 'title';
+  const named = Boolean(record.name && record.nameSetAt) || record.nameAuto === 'title' || record.nameAuto === 'claude';
   return !named || !isTyped(record);
+}
+
+function wantsClaudeName(record: SessionRecord): boolean {
+  return !(record.name && record.nameSetAt) && record.nameAuto !== 'claude';
 }
 
 function isSettled(record: SessionRecord, running: boolean): boolean {
@@ -90,9 +104,10 @@ function itemStamps(root: string): string {
 
 const POLL_MS = 2000;
 const EMPTY_ROOTS_TTL_MS = 30_000;
-const LABEL_HEAD_BYTES = 64 * 1024;
+const LABEL_HEAD_BYTES = 128 * 1024;
 const LABEL_TAIL_BYTES = 256 * 1024;
 const DORMANT_LABELS_PER_POLL = 5;
+const NAMING_MAX_BYTES = 4 * 1024 * 1024;
 
 export class SessionsView implements vscode.WebviewViewProvider {
   static readonly id = 'claudeSessions.sessions';
@@ -106,6 +121,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private readonly renamedInClaude = new Map<string, Live>();
   private readonly interruptedAt = new Map<string, string>();
   private readonly labelled = new Set<string>();
+  private readonly claudeNamed = new Set<string>();
+  private readonly namingSizes = new Map<string, number>();
+  private naming = false;
+  private readonly namingAbort = new AbortController();
   private refreshQueued?: NodeJS.Timeout;
   private readonly pendingRenames = new Map<string, string>();
   private selected?: string;
@@ -125,6 +144,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     private readonly tmux: Tmux,
     private readonly resume: (id: string) => Promise<void>,
     private readonly orchaRoots: () => Promise<string[]>,
+    private readonly claudeNamingSince: string,
   ) {
     this.actions = new SessionActions(store, tmux, (id) => this.displayName(id));
     this.bridge = new PtyBridge(
@@ -155,6 +175,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   dispose(): void {
     clearInterval(this.poll);
+    this.namingAbort.abort();
     this.bridge.detach();
     for (const disposable of this.disposables) disposable.dispose();
   }
@@ -190,6 +211,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     );
     this.watchTranscripts();
     this.autoLabel();
+    this.nameWithClaude();
     this.markSelectedSeen();
     await this.applyLifecycle(previous);
     this.flushRenames();
@@ -356,7 +378,11 @@ export class SessionsView implements vscode.WebviewViewProvider {
       const chunk = readRange(file, offset, size);
       const now = new Date().toISOString();
       const title = lastCustomTitle(chunk);
-      if (title) this.renamedInClaude.set(id, { state: 'idle', title, updatedAt: now });
+      if (title) {
+        this.renamedInClaude.set(id, { state: 'idle', title, updatedAt: now });
+        const record = this.store.get(id);
+        if (record?.nameAuto === 'claude' && record.name !== title) this.store.update(id, { name: title, nameAuto: 'title' });
+      }
       if (containsInterrupt(chunk)) this.interruptedAt.set(id, now);
       if (this.labelled.has(id)) this.applyLabels(id, chunk, chunk);
     }
@@ -389,9 +415,66 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (!record) return;
     const changes = {
       ...autoNameChange(record, autoName(titleSources(tail))),
-      ...typeChange(record, record.type === null ? firstPrompt(head) : undefined),
+      ...typeChange(record, record.type === null ? firstTaskPrompt(head) : undefined),
     };
     if (Object.keys(changes).length) this.store.update(id, changes);
+  }
+
+  private nameWithClaude(): void {
+    if (this.naming) return;
+    for (const id of this.running) {
+      const record = this.store.get(id);
+      if (this.claudeNamed.has(id) || !record || !wantsClaudeName(record) || this.renamedInClaude.has(id)) continue;
+      if (!createdSinceNaming(record, this.claudeNamingSince)) {
+        this.claudeNamed.add(id);
+        continue;
+      }
+      const state = this.stateOf(id);
+      if (state !== 'done' && state !== 'idle') continue;
+      const file = this.live.get(id)?.transcriptPath;
+      const size = file ? sizeOf(file) : undefined;
+      if (!file || size === undefined || this.namingSizes.get(id) === size) continue;
+      this.namingSizes.set(id, size);
+      if (size > NAMING_MAX_BYTES) {
+        this.claudeNamed.add(id);
+        continue;
+      }
+      this.naming = true;
+      this.nameFromTranscript(id, file, size, record.nameSetAt)
+        .catch(() => undefined)
+        .finally(() => {
+          this.naming = false;
+        });
+      return;
+    }
+  }
+
+  private async nameFromTranscript(id: string, file: string, size: number, nameSetAt: string | undefined): Promise<void> {
+    const lines: string[] = [];
+    await readLinesFrom(file, 0, size, (line) => lines.push(line));
+    const text = lines.join('\n');
+    if (lastCustomTitle(text)) {
+      this.claudeNamed.add(id);
+      return;
+    }
+    const exchange = firstExchange(text);
+    if (!exchange) return;
+    this.claudeNamed.add(id);
+    if (/^\/orcha\b/.test(exchange.prompt)) return;
+    const stdout = await runNamer(buildNamingPrompt(exchange.prompt, exchange.reply, recentManualNames(this.store.all())), this.namingAbort.signal);
+    const named = stdout ? parseNamingReply(stdout) : undefined;
+    if (named) this.applyClaudeName(id, named, nameSetAt);
+  }
+
+  private applyClaudeName(id: string, named: NamingReply, nameSetAt: string | undefined): void {
+    const record = this.store.get(id);
+    if (!record || record.nameSetAt !== nameSetAt || !wantsClaudeName(record) || this.renamedInClaude.has(id)) return;
+    this.store.update(id, {
+      name: named.name,
+      nameAuto: 'claude',
+      nameSetAt: undefined,
+      ...(wantsInferredType(record) ? { type: named.type, typeInferred: true } : {}),
+    });
   }
 
   async offerRestore(memory: vscode.Memento): Promise<void> {
@@ -641,7 +724,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private html(webview: vscode.Webview, media: vscode.Uri): string {
     const nonce = crypto.randomBytes(16).toString('base64');
     const uri = (...parts: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(media, ...parts));
-    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-web-links.js', 'vendor/addon-clipboard.js', 'search.js', 'sessions.js'];
+    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-web-links.js', 'vendor/addon-clipboard.js', 'search.js', 'names.js', 'sessions.js'];
     return `<!doctype html>
 <html lang="en">
 <head>

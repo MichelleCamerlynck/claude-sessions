@@ -86,3 +86,17 @@ test('a stored auto name does not beat the live title', () => {
   assert.equal(pickDisplayName({ name: 'stored auto' }, live), 'newer title');
   assert.equal(pickDisplayName({ name: 'stored auto' }, undefined), 'stored auto');
 });
+
+test('a Claude-chosen name is never overwritten by a title or prompt auto name', () => {
+  assert.equal(autoNameChange({ name: 'b-pw-dedup', nameAuto: 'claude' }, { name: 'Fixing dedup', source: 'title' }), undefined);
+});
+
+test('a Claude-chosen name beats the live title', () => {
+  const live = { title: 'Fixing dedup', updatedAt: '2026-09-30T10:00:00Z' };
+  assert.equal(pickDisplayName({ name: 'b-pw-dedup', nameAuto: 'claude' }, live), 'b-pw-dedup');
+});
+
+test('a manual rename still beats a Claude-chosen name', () => {
+  assert.equal(autoNameChange({ name: 'mine', nameSetAt: '2026-09-30T10:00:00Z' }, { name: 'ai', source: 'title' }), undefined);
+  assert.equal(pickDisplayName({ name: 'mine', nameSetAt: '2026-09-30T10:00:05Z' }, { title: 'x', updatedAt: '2026-09-30T10:00:00Z' }), 'mine');
+});

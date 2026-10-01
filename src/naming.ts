@@ -3,6 +3,7 @@ import type { TitleSources } from './transcripts';
 interface Named {
   name?: string;
   nameSetAt?: string;
+  nameAuto?: 'title' | 'prompt' | 'claude';
 }
 
 interface Titled {
@@ -15,6 +16,7 @@ export function pickDisplayName(record: Named | undefined, live: Titled | undefi
   if (renamedHere && (!live?.updatedAt || Date.parse(record.nameSetAt!) > Date.parse(live.updatedAt))) {
     return record.name;
   }
+  if (record?.nameAuto === 'claude' && record.name) return record.name;
   return live?.title ?? record?.name;
 }
 
@@ -43,10 +45,10 @@ export function autoName(sources: TitleSources): AutoName | undefined {
 }
 
 export function autoNameChange(
-  record: Named & { nameAuto?: AutoName['source'] },
+  record: Named,
   candidate: AutoName | undefined,
 ): { name: string; nameAuto: AutoName['source']; nameSetAt: undefined } | undefined {
-  if (!candidate || (record.name && record.nameSetAt)) return undefined;
+  if (!candidate || (record.name && record.nameSetAt) || record.nameAuto === 'claude') return undefined;
   if (record.nameAuto === 'title' && candidate.source === 'prompt') return undefined;
   if (record.name === candidate.name && record.nameAuto === candidate.source) return undefined;
   return { name: candidate.name, nameAuto: candidate.source, nameSetAt: undefined };

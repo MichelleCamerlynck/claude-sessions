@@ -18,7 +18,7 @@ export interface SessionRecord {
   statusChangedAt: string;
   windDownUntil?: string;
   nameSetAt?: string;
-  nameAuto?: 'title' | 'prompt';
+  nameAuto?: 'title' | 'prompt' | 'claude';
   typeInferred?: boolean;
   order?: number;
   seenAt?: string;

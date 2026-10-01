@@ -58,17 +58,60 @@ function promptText(content: unknown): string | undefined {
   return text.length ? text.join('\n') : undefined;
 }
 
-export function firstPrompt(text: string): string | undefined {
+function userPrompt(entry: Record<string, unknown>): string | undefined {
+  if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) return undefined;
+  const content = promptText((entry.message as { content?: unknown } | undefined)?.content)?.trim();
+  if (!content || content.startsWith('<local-command') || content.startsWith('[Request interrupted')) return undefined;
+  const command = /<command-name>([^<]*)<\/command-name>/.exec(content)?.[1];
+  if (command) return `${command} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(content)?.[1] ?? ''}`.trim();
+  return content.startsWith('<') && !content.startsWith('<pasted_content') ? undefined : content;
+}
+
+const LOCAL_COMMANDS = new Set([
+  '/clear',
+  '/compact',
+  '/model',
+  '/mcp',
+  '/rename',
+  '/permissions',
+  '/resume',
+  '/login',
+  '/config',
+  '/context',
+  '/status',
+  '/cost',
+  '/help',
+]);
+
+export function firstTaskPrompt(text: string): string | undefined {
   for (const entry of parseLines(text)) {
-    if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) continue;
-    const content = promptText((entry.message as { content?: unknown } | undefined)?.content)?.trim();
-    if (!content || content.startsWith('<local-command') || content.startsWith('[Request interrupted')) continue;
-    const command = /<command-name>([^<]*)<\/command-name>/.exec(content)?.[1];
-    if (command) return `${command} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(content)?.[1] ?? ''}`.trim();
-    if (content.startsWith('<')) continue;
-    return content;
+    const prompt = userPrompt(entry);
+    if (prompt && !LOCAL_COMMANDS.has(prompt.split(/\s/, 1)[0])) return prompt;
   }
   return undefined;
+}
+
+export interface Exchange {
+  prompt: string;
+  reply: string;
+}
+
+export function firstExchange(text: string): Exchange | undefined {
+  let prompt: string | undefined;
+  let parts: string[] = [];
+  for (const entry of parseLines(text)) {
+    const next = userPrompt(entry);
+    if (next) {
+      if (parts.length) break;
+      prompt = next;
+      continue;
+    }
+    if (!prompt || entry.type !== 'assistant' || entry.isSidechain) continue;
+    const content = (entry.message as { content?: unknown } | undefined)?.content;
+    const reply = Array.isArray(content) ? promptText(content)?.trim() : undefined;
+    if (reply) parts.push(reply);
+  }
+  return prompt && parts.length ? { prompt, reply: parts.join('\n\n') } : undefined;
 }
 
 export function findTranscript(id: string, dir = PROJECTS_DIR): string | undefined {

@@ -516,7 +516,7 @@ function renderRow(row) {
   node.appendChild(badge);
 
   const text = el('div', 'text');
-  const name = el('span', `name${row.named ? '' : ' unnamed'}`, row.name);
+  const name = el('span', `name${row.named ? '' : ' unnamed'}`, shownName(row.name, row.type));
   if (row.notes) {
     const mark = svgIcon(ICONS.notes, 11, 'note-mark');
     mark.setAttribute('aria-label', 'Has notes');

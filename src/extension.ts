@@ -57,6 +57,8 @@ async function pickFolder(): Promise<string | undefined> {
   return chosen?.[0]?.fsPath;
 }
 
+const CLAUDE_NAMING_SINCE_KEY = 'claudeNamingSince';
+
 export function activate(context: vscode.ExtensionContext): void {
   const store = new SessionStore(path.join(context.globalStorageUri.fsPath, 'records'));
   const tmux = new Tmux(vscode.Uri.joinPath(context.extensionUri, 'media', 'tmux.conf').fsPath);
@@ -79,7 +81,12 @@ export function activate(context: vscode.ExtensionContext): void {
     return [...new Set(repoRoots.filter((root): root is string => Boolean(root)).flatMap(findOrchaRoots))];
   };
 
-  const view = new SessionsView(context.extensionUri, store, tmux, resume, orchaRoots);
+  let claudeNamingSince = context.globalState.get<string>(CLAUDE_NAMING_SINCE_KEY);
+  if (!claudeNamingSince) {
+    claudeNamingSince = new Date().toISOString();
+    context.globalState.update(CLAUDE_NAMING_SINCE_KEY, claudeNamingSince);
+  }
+  const view = new SessionsView(context.extensionUri, store, tmux, resume, orchaRoots, claudeNamingSince);
 
   const start = async (cwd: string, options: LaunchOptions = {}, extras: Partial<SessionRecord> = {}) => {
     const id = crypto.randomUUID();
