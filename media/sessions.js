@@ -2,9 +2,9 @@ const vscode = acquireVsCodeApi();
 
 const GROUPS = [
   { status: 'active', label: 'Active' },
+  { status: 'hold', label: 'On hold', collapsed: true },
   { status: 'waiting', label: 'Waiting' },
   { status: 'windingDown', label: 'Winding down' },
-  { status: 'hold', label: 'On hold', collapsed: true },
   { status: 'done', label: 'Done', collapsed: true },
 ];
 const TYPES = [
@@ -27,18 +27,20 @@ const ICONS = {
   windingDown: 'M4.5 2.5h7 M4.5 13.5h7 M5 2.5c0 3 6 3 6 5.5s-6 2.5-6 5.5 M11 2.5c0 3-6 3-6 5.5',
   done: 'M3 8.5l3.2 3L13 4.5',
   active: 'M5 3.5l7 4.5-7 4.5z',
-  delete: 'M3 4.5h10 M6.5 4.5V3h3v1.5 M4.5 4.5l.7 8.5h5.6l.7-8.5 M7 7v4 M9 7v4',
 };
 const ANSI = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'];
 
 const saved = vscode.getState() || {};
 let filter = saved.filter ?? null;
+let query = saved.query ?? '';
 let collapsed = saved.collapsed ?? Object.fromEntries(GROUPS.map((g) => [g.status, Boolean(g.collapsed)]));
 let rows = [];
 let lastRowsJson = '';
 let notesFor = null;
 let focusNotesFor = null;
 let notesCollapsed = saved.notesCollapsed ?? false;
+let orcha = null;
+let orchaCollapsed = saved.orchaCollapsed ?? true;
 let renaming = null;
 let dragging = null;
 let linkRequest = 0;
@@ -72,7 +74,7 @@ let term;
 let fit;
 let fontKey = '';
 
-const persist = () => vscode.setState({ filter, collapsed, notesCollapsed });
+const persist = () => vscode.setState({ filter, query, collapsed, notesCollapsed, orchaCollapsed });
 const post = (message) => vscode.postMessage(message);
 
 function el(tag, className, text) {
@@ -199,7 +201,6 @@ function hoverActions(row) {
   const bar = el('div', 'actions');
   const buttons = row.status === 'done' ? [
     ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })],
-    ['delete', 'Delete for good', () => post({ type: 'delete', id: row.id })],
   ] : [
     row.status === 'hold'
       ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
@@ -287,6 +288,68 @@ function syncNotes(forceFocus = false) {
     focusNotesFor = null;
     if (!notesCollapsed) text.focus();
   }
+}
+
+function orchaField(label, value, className) {
+  const row = el('div', `orcha-field${className ? ` ${className}` : ''}`);
+  row.appendChild(el('span', 'orcha-label', label));
+  row.appendChild(el('span', 'orcha-value', value));
+  return row;
+}
+
+function orchaLink(text, title, open) {
+  const link = el('button', 'orcha-link', text);
+  link.title = title;
+  link.addEventListener('mousedown', (event) => event.preventDefault());
+  link.addEventListener('click', open);
+  return link;
+}
+
+function prLabel(pr) {
+  const number = /\/pull\/(\d+)/.exec(pr.url)?.[1];
+  const name = number ? `#${number}` : pr.url.replace(/^https?:\/\//, '');
+  return pr.state ? `${name} ${pr.state}` : name;
+}
+
+function syncOrcha() {
+  const panel = document.getElementById('orcha');
+  if (!orcha || !rows.some((row) => row.selected)) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  panel.classList.toggle('collapsed', orchaCollapsed);
+  const toggle = document.getElementById('orcha-toggle');
+  toggle.setAttribute('aria-label', orchaCollapsed ? 'Expand orcha item' : 'Collapse orcha item');
+  toggle.setAttribute('aria-expanded', String(!orchaCollapsed));
+  document.getElementById('orcha-slug').textContent = orcha.slug;
+  const stage = document.getElementById('orcha-stage');
+  stage.textContent = orcha.stage ?? '';
+  stage.hidden = !orcha.stage;
+  const blocked = orcha.blockers.join(' · ');
+  const marker = document.getElementById('orcha-blocked');
+  marker.hidden = !blocked;
+  marker.title = blocked ? `Blocked: ${blocked}` : '';
+  const now = document.getElementById('orcha-now');
+  now.textContent = orcha.current ?? '';
+  now.title = orcha.current ?? '';
+  const files = orcha.files.map((file) => orchaLink(file.replace(/\.md$/, ''), `Open ${file}`, () => post({ type: 'openOrchaFile', file })));
+  const prs = orcha.prs.map((pr) => orchaLink(prLabel(pr), pr.url, () => post({ type: 'openLink', url: pr.url })));
+  const links = [];
+  for (const group of [files, prs].filter((items) => items.length)) {
+    if (links.length) links.push(el('span', 'orcha-divider'));
+    group.forEach((link, index) => {
+      if (index) links.push(el('span', 'orcha-sep', '·'));
+      links.push(link);
+    });
+  }
+  document.getElementById('orcha-links').replaceChildren(...links);
+  const body = [];
+  if (orcha.current) body.push(orchaField('Now', orcha.current));
+  if (orcha.nextStep) body.push(orchaField('Next', orcha.nextStep));
+  if (blocked) body.push(orchaField('Blocked', blocked, 'blocked'));
+  document.getElementById('orcha-body').replaceChildren(...body);
+  panel.classList.toggle('empty-body', !body.length);
 }
 
 function startRename(id) {
@@ -487,29 +550,17 @@ function renderRow(row) {
 function render() {
   if (renaming || dragging) return;
   renderChips();
-  const visible = rows.filter((row) => filter === null || row.type === filter);
+  const searching = query.trim() !== '';
+  const visible = rows.filter((row) => (filter === null || row.type === filter) && matchesQuery(row, query));
   const children = [];
   for (const group of GROUPS) {
     const members = visible.filter((row) => row.status === group.status);
-    if (!members.length) continue;
-    const header = el('button', `group${collapsed[group.status] ? ' collapsed' : ''}`);
+    if (!members.length && searching) continue;
+    const folded = collapsed[group.status] && !searching;
+    const header = el('button', `group${folded ? ' collapsed' : ''}`);
     header.appendChild(svgIcon('M4 6l4 4 4-4', 10, 'chev'));
     header.appendChild(document.createTextNode(group.label));
     header.appendChild(el('span', 'count', String(members.length)));
-    if (group.status === 'done') {
-      const clear = el('span', 'group-action', 'Clear all');
-      clear.setAttribute('role', 'button');
-      clear.tabIndex = 0;
-      const run = (event) => {
-        event.stopPropagation();
-        post({ type: 'clearDone' });
-      };
-      clear.addEventListener('click', run);
-      clear.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') run(event);
-      });
-      header.appendChild(clear);
-    }
     header.addEventListener('click', () => {
       collapsed[group.status] = !collapsed[group.status];
       persist();
@@ -517,14 +568,16 @@ function render() {
     });
     makeGroupDropTarget(header, group, members);
     children.push(header);
-    if (!collapsed[group.status]) children.push(...members.map(renderRow));
+    if (!folded) children.push(...members.map(renderRow));
   }
-  if (!children.length) children.push(el('div', 'empty', 'No sessions yet. Start one above.'));
+  if (!children.length) children.push(el('div', 'empty', 'No sessions match your search.'));
+  else if (!rows.length) children.push(el('div', 'empty', 'No sessions yet. Start one above.'));
   document.getElementById('groups').replaceChildren(...children);
 
   const hasSelection = rows.some((row) => row.selected && row.running);
   document.getElementById('placeholder').hidden = hasSelection;
   document.getElementById('terminal').classList.toggle('hidden', !hasSelection);
+  syncOrcha();
   syncNotes();
 }
 
@@ -533,10 +586,11 @@ window.addEventListener('message', (event) => {
   switch (message.type) {
     case 'state': {
       ensureTerminal(message.terminal);
-      const json = JSON.stringify(message.rows);
+      const json = JSON.stringify([message.rows, message.orcha]);
       if (json === lastRowsJson) break;
       lastRowsJson = json;
       rows = message.rows;
+      orcha = message.orcha;
       render();
       sendSize();
       break;
@@ -570,11 +624,31 @@ window.addEventListener('message', (event) => {
 });
 
 document.getElementById('new').addEventListener('click', () => post({ type: 'newSession' }));
+const search = document.getElementById('search');
+search.value = query;
+search.addEventListener('input', () => {
+  query = search.value;
+  persist();
+  render();
+});
+search.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !search.value) return;
+  search.value = '';
+  query = '';
+  persist();
+  render();
+});
 document.getElementById('more').addEventListener('click', () => post({ type: 'newSessionMenu' }));
 document.getElementById('notes-toggle').addEventListener('click', () => {
   notesCollapsed = !notesCollapsed;
   persist();
   syncNotes(!notesCollapsed);
+});
+document.getElementById('orcha-toggle').addEventListener('click', () => {
+  orchaCollapsed = !orchaCollapsed;
+  persist();
+  syncOrcha();
+  term?.focus();
 });
 document.getElementById('notes-text').addEventListener('input', () => {
   clearTimeout(notesTimer);

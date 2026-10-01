@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { typeChange } from './autoType';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { removeLive } from './liveState';
 import { Tmux } from './tmux';
@@ -41,7 +42,13 @@ export class SessionActions {
   }
 
   setType(id: string, type: SessionType | null): void {
-    this.store.update(id, { type });
+    this.store.update(id, { type, typeInferred: false });
+  }
+
+  linkOrcha(id: string, slug: string): void {
+    const record = this.store.get(id);
+    if (!record) return;
+    this.store.update(id, { orchaSlug: slug, ...typeChange({ ...record, orchaSlug: slug }, undefined) });
   }
 
   saveNotes(id: string, notes: string): void {
@@ -49,7 +56,7 @@ export class SessionActions {
   }
 
   setName(id: string, name: string | undefined): void {
-    this.store.update(id, { name, nameSetAt: new Date().toISOString() });
+    this.store.update(id, { name, nameSetAt: new Date().toISOString(), nameAuto: undefined });
   }
 
   async stop(id: string): Promise<void> {
@@ -57,27 +64,17 @@ export class SessionActions {
   }
 
   async delete(id: string): Promise<void> {
-    await this.deleteMany([id]);
+    const record = this.store.get(id);
+    if (!record) return;
+    if (record.status !== 'done' && !(await this.confirmDelete(id))) return;
+    await this.tmux.kill(id);
+    this.store.delete(id);
+    removeLive(id);
   }
 
-  async deleteMany(ids: string[]): Promise<void> {
-    const existing = ids.filter((id) => this.store.get(id));
-    if (!existing.length) return;
-    const allDone = existing.every((id) => this.store.get(id)?.status === 'done');
-    if (!allDone && !(await this.confirmDelete(existing))) return;
-    for (const id of existing) {
-      await this.tmux.kill(id);
-      this.store.delete(id);
-      removeLive(id);
-    }
-  }
-
-  private async confirmDelete(existing: string[]): Promise<boolean> {
-    const title = existing.length === 1
-      ? `Delete "${this.displayName(existing[0]) ?? 'this session'}"?`
-      : `Delete ${existing.length} sessions?`;
+  private async confirmDelete(id: string): Promise<boolean> {
     const choice = await vscode.window.showWarningMessage(
-      title,
+      `Delete "${this.displayName(id) ?? 'this session'}"?`,
       { modal: true, detail: 'Stops Claude if it is running and removes it from the list for good. The conversation stays in Claude Code’s own history.' },
       'Delete',
     );

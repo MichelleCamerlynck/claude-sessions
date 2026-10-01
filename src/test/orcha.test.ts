@@ -3,7 +3,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { findOrchaRoots, listOrchaItems, parseOrchaStatus } from '../orcha';
+import {
+  collectOrchaMentions,
+  emptyOrchaMentions,
+  findOrchaRoots,
+  linkedOrchaItem,
+  listOrchaItems,
+  mentionedOrchaSlug,
+  parseOrchaStatus,
+} from '../orcha';
 
 const status = (slug: string, updated: string, current = '- Doing the thing.') => `---
 slug: ${slug}
@@ -27,7 +35,97 @@ test('reads front matter without the trailing comments, and the first status lin
     session: 'pw-route-session',
     updated: '2026-09-30',
     current: 'Doing the thing.',
+    nextStep: 'Something.',
+    blockers: [],
+    prs: [],
   });
+});
+
+test('reads the next step, blockers and PRs, joining wrapped lines and skipping template comments', () => {
+  const parsed = parseOrchaStatus(`---
+slug: pw
+---
+
+## Next step
+1. **Merge #12** once approved,
+   then retarget #13.
+2. Later work.
+
+## PRs
+<!-- one line per PR; note (draft) / (ready) / (merged) -->
+- https://github.com/QargoTMS/backend/pull/12 — the fix (**ready for review** since 07/08)
+- https://github.com/QargoTMS/backend/pull/13 — cleanup (draft; after #12)
+- https://github.com/QargoTMS/backend/pull/11 (merged)
+- https://github.com/QargoTMS/backend/pull/10 no state noted
+- #9 mentioned without a link
+
+## Blockers
+- ~~Manual repro~~ done 07/08.
+- **#12 waiting on a reviewer** since 07/08,
+  21 days.
+- Waiting on Paul.
+`);
+  assert.equal(parsed.nextStep, 'Merge #12 once approved, then retarget #13.');
+  assert.deepEqual(parsed.blockers, ['#12 waiting on a reviewer since 07/08, 21 days.', 'Waiting on Paul.']);
+  assert.deepEqual(parsed.prs, [
+    { url: 'https://github.com/QargoTMS/backend/pull/12', state: 'ready' },
+    { url: 'https://github.com/QargoTMS/backend/pull/13', state: 'draft' },
+    { url: 'https://github.com/QargoTMS/backend/pull/11', state: 'merged' },
+    { url: 'https://github.com/QargoTMS/backend/pull/10' },
+  ]);
+});
+
+test('a lone "none" blocker means no blockers, and missing sections are empty', () => {
+  assert.deepEqual(parseOrchaStatus('## Blockers\n- none\n').blockers, []);
+  assert.deepEqual(parseOrchaStatus('## Blockers\n- None yet.\n').blockers, []);
+  assert.deepEqual(parseOrchaStatus('## Blockers\n- none open (all verified 2026-09-01)\n').blockers, []);
+  assert.deepEqual(parseOrchaStatus('## Blockers\n- Nonetheless waiting on Paul\n').blockers, ['Nonetheless waiting on Paul']);
+  assert.deepEqual(parseOrchaStatus('## PRs\n## Blockers\n- none\n').prs, []);
+  const bare = parseOrchaStatus('just text');
+  assert.equal(bare.nextStep, undefined);
+  assert.deepEqual(bare.blockers, []);
+  assert.deepEqual(bare.prs, []);
+});
+
+test('drops resolved blockers whatever glyph or emphasis precedes them, keeps open ones', () => {
+  const parsed = parseOrchaStatus(`## Blockers
+- ✅ Repro done
+- **~~Old~~** gone
+- ✅ **RESOLVED** by Paul
+- **CLOSED** 07/08
+- RESOLVED earlier
+- ⏳ Waiting on Paul
+- ⚠️ **Flaky CI**
+- Closed beta access pending
+- **✅ Repro** done
+`);
+  assert.deepEqual(parsed.blockers, ['⏳ Waiting on Paul', '⚠️ Flaky CI', 'Closed beta access pending']);
+});
+
+test('prefers a parenthesised PR state over a bare state word', () => {
+  const parsed = parseOrchaStatus(`## PRs
+- https://github.com/QargoTMS/backend/pull/1 — ready to rebase after #2 (draft)
+- https://github.com/QargoTMS/backend/pull/2 — draft notes, (**merged** 07/08)
+- https://github.com/QargoTMS/backend/pull/3 — merged upstream cherry-pick
+`);
+  assert.deepEqual(parsed.prs, [
+    { url: 'https://github.com/QargoTMS/backend/pull/1', state: 'draft' },
+    { url: 'https://github.com/QargoTMS/backend/pull/2', state: 'merged' },
+    { url: 'https://github.com/QargoTMS/backend/pull/3', state: 'merged' },
+  ]);
+});
+
+test('links a session to its item by orcha slug, then session name, then slug', () => {
+  const items = [
+    { slug: 'pw-route', session: 'pw route' },
+    { slug: 'optima', session: undefined },
+  ];
+  assert.equal(linkedOrchaItem(items, 'optima', 'pw route')?.slug, 'optima');
+  assert.equal(linkedOrchaItem(items, 'archived-slug', 'pw route')?.slug, 'pw-route');
+  assert.equal(linkedOrchaItem(items, undefined, 'pw route')?.slug, 'pw-route');
+  assert.equal(linkedOrchaItem(items, undefined, 'optima')?.slug, 'optima');
+  assert.equal(linkedOrchaItem(items, undefined, 'something else'), undefined);
+  assert.equal(linkedOrchaItem(items, undefined, undefined), undefined);
 });
 
 test('lists items newest first and skips the archive', () => {
@@ -52,4 +150,62 @@ test('finds orcha folders at the repo root and under projects', () => {
 
 test('a missing root lists nothing', () => {
   assert.deepEqual(listOrchaItems(path.join(os.tmpdir(), 'no-orcha-here')), []);
+});
+
+const orchaItems = [
+  { slug: 'optima-migration', folder: '/orcha.local/2026-09-20-optima-migration' },
+  { slug: 'pw-ids', folder: '/orcha.local/2026-09-14-pw-ids' },
+];
+
+const userLine = (content: unknown) => JSON.stringify({ type: 'user', message: { role: 'user', content } });
+const orchaCommand = (args: string) =>
+  userLine(`<command-message>orcha</command-message>\n<command-name>/orcha</command-name>\n<command-args>${args}</command-args>`);
+const mentioning = (folder: string, times: number) =>
+  userLine([{ type: 'tool_result', content: Array(times).fill(`see orcha.local/${folder}/STATUS.md`).join(' ') }]);
+
+const slugFrom = (lines: string[]) => {
+  const mentions = emptyOrchaMentions();
+  for (const line of lines) collectOrchaMentions(line, mentions);
+  return mentionedOrchaSlug(mentions, orchaItems);
+};
+
+test('links a transcript to the last /orcha invocation of a known item', () => {
+  assert.deepEqual(slugFrom([orchaCommand('pw-ids'), orchaCommand('optima-migration\n\nplease resume'), orchaCommand('unknown-item')]), {
+    slug: 'optima-migration',
+    source: 'command',
+  });
+  assert.deepEqual(slugFrom([orchaCommand('pw-ids'), mentioning('2026-09-20-optima-migration', 50)]), { slug: 'pw-ids', source: 'command' });
+});
+
+test('reads the slug from an /orcha invocation given the item folder path', () => {
+  assert.deepEqual(slugFrom([orchaCommand('/Users/me/repo/.claude/orcha.local/2026-09-14-pw-ids/ continue the review')]), {
+    slug: 'pw-ids',
+    source: 'command',
+  });
+  assert.deepEqual(slugFrom([orchaCommand('.claude/orcha.local/2026-09-20-optima-migration')]), { slug: 'optima-migration', source: 'command' });
+});
+
+test('reads the slug from an /orcha invocation given a file inside the item folder', () => {
+  assert.deepEqual(slugFrom([orchaCommand('.claude/orcha.local/2026-09-14-pw-ids/STATUS.md')]), { slug: 'pw-ids', source: 'command' });
+});
+
+test('matches an /orcha invocation by folder name when the front-matter slug differs', () => {
+  const items = [{ slug: 'om', folder: '/orcha.local/2026-09-20-optima-migration' }];
+  const mentions = emptyOrchaMentions();
+  collectOrchaMentions(orchaCommand('optima-migration'), mentions);
+  assert.deepEqual(mentionedOrchaSlug(mentions, items), { slug: 'om', source: 'command' });
+});
+
+test('ignores /orcha text that only appears inside tool output', () => {
+  assert.equal(slugFrom([userLine([{ type: 'tool_result', content: '<command-name>/orcha</command-name><command-args>pw-ids</command-args>' }])]), undefined);
+});
+
+test('falls back to the item folder the transcript clearly keeps referencing', () => {
+  assert.deepEqual(slugFrom([mentioning('2026-09-14-pw-ids', 30), mentioning('2026-09-20-optima-migration', 2)]), { slug: 'pw-ids', source: 'folder' });
+});
+
+test('does not link when folder references are few or ambiguous', () => {
+  assert.equal(slugFrom([mentioning('2026-09-14-pw-ids', 2)]), undefined);
+  assert.equal(slugFrom([mentioning('2026-09-14-pw-ids', 10), mentioning('2026-09-20-optima-migration', 6)]), undefined);
+  assert.equal(slugFrom([mentioning('2026-08-01-archived-item', 30), mentioning('2026-09-14-pw-ids', 3)]), undefined);
 });

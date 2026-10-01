@@ -22,19 +22,64 @@ function parseLines(text: string): Record<string, unknown>[] {
   return entries;
 }
 
-export function summarizeTranscript(text: string): TranscriptSummary {
-  let customTitle: string | undefined;
-  let aiTitle: string | undefined;
-  let lastPrompt: string | undefined;
-  let cwd: string | undefined;
-  for (const entry of parseLines(text)) {
-    if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') customTitle = entry.customTitle;
-    if (entry.type === 'ai-title' && typeof entry.aiTitle === 'string') aiTitle = entry.aiTitle;
-    if (entry.type === 'last-prompt' && typeof entry.lastPrompt === 'string') lastPrompt = entry.lastPrompt;
-    if (typeof entry.cwd === 'string') cwd = entry.cwd;
+export interface TitleSources {
+  customTitle?: string;
+  aiTitle?: string;
+  lastPrompt?: string;
+}
+
+function collectTitles(entries: Record<string, unknown>[]): TitleSources {
+  const sources: TitleSources = {};
+  for (const entry of entries) {
+    if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') sources.customTitle = entry.customTitle;
+    if (entry.type === 'ai-title' && typeof entry.aiTitle === 'string') sources.aiTitle = entry.aiTitle;
+    if (entry.type === 'last-prompt' && typeof entry.lastPrompt === 'string') sources.lastPrompt = entry.lastPrompt;
   }
+  return sources;
+}
+
+export function titleSources(text: string): TitleSources {
+  return collectTitles(parseLines(text));
+}
+
+export function summarizeTranscript(text: string): TranscriptSummary {
+  const entries = parseLines(text);
+  const { customTitle, aiTitle, lastPrompt } = collectTitles(entries);
+  let cwd: string | undefined;
+  for (const entry of entries) if (typeof entry.cwd === 'string') cwd = entry.cwd;
   const title = (customTitle ?? aiTitle ?? lastPrompt)?.replace(/\s+/g, ' ').trim();
   return { title: title || undefined, cwd };
+}
+
+function promptText(content: unknown): string | undefined {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return undefined;
+  const text = content.filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text);
+  return text.length ? text.join('\n') : undefined;
+}
+
+export function firstPrompt(text: string): string | undefined {
+  for (const entry of parseLines(text)) {
+    if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) continue;
+    const content = promptText((entry.message as { content?: unknown } | undefined)?.content)?.trim();
+    if (!content || content.startsWith('<local-command') || content.startsWith('[Request interrupted')) continue;
+    const command = /<command-name>([^<]*)<\/command-name>/.exec(content)?.[1];
+    if (command) return `${command} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(content)?.[1] ?? ''}`.trim();
+    if (content.startsWith('<')) continue;
+    return content;
+  }
+  return undefined;
+}
+
+export function findTranscript(id: string, dir = PROJECTS_DIR): string | undefined {
+  try {
+    return fs
+      .readdirSync(dir)
+      .map((project) => path.join(dir, project, `${id}.jsonl`))
+      .find((file) => fs.existsSync(file));
+  } catch {
+    return undefined;
+  }
 }
 
 export function lastCustomTitle(text: string): string | undefined {
@@ -95,4 +140,24 @@ export function containsInterrupt(text: string): boolean {
     const parts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.map((part) => part?.text) : [];
     return parts.some((part) => typeof part === 'string' && part.startsWith('[Request interrupted by user'));
   });
+}
+
+export async function readLinesFrom(file: string, start: number, end: number, onLine: (line: string) => void): Promise<number> {
+  if (end <= start) return start;
+  let offset = start;
+  let pending: Buffer[] = [];
+  for await (const chunk of fs.createReadStream(file, { start, end: end - 1 })) {
+    const piece = chunk as Buffer;
+    if (piece.lastIndexOf(10) < 0) {
+      pending.push(piece);
+      continue;
+    }
+    const buffer = pending.length ? Buffer.concat([...pending, piece]) : piece;
+    const last = buffer.lastIndexOf(10);
+    for (const line of buffer.subarray(0, last).toString('utf8').split('\n')) onLine(line);
+    offset += last + 1;
+    const tail = buffer.subarray(last + 1);
+    pending = tail.length ? [tail] : [];
+  }
+  return offset;
 }

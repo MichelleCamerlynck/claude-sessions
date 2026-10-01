@@ -1,16 +1,29 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { SessionActions } from './actions';
-import { AttentionInput, isStale, needsAttention, nextNeedingAttention } from './attention';
+import { AttentionInput, isStale, needsAttention, nextNeedingAttention, waitingDue } from './attention';
 import { resolveFileRef } from './fileLinks';
 import { effectiveState, interruptsTurn, windDownAction } from './lifecycle';
 import { Live, readLive } from './liveState';
-import { newestTitle, pickDisplayName } from './naming';
+import { autoName, autoNameChange, newestTitle, pickDisplayName } from './naming';
+import { typeChange } from './autoType';
+import {
+  collectOrchaMentions,
+  emptyOrchaMentions,
+  linkedOrchaItem,
+  listOrchaItems,
+  mentionedOrchaSlug,
+  ORCHA_FILES,
+  OrchaItem,
+  OrchaMentions,
+  readOrchaItem,
+} from './orcha';
 import { sessionsToRestore } from './restore';
-import { containsInterrupt, lastCustomTitle, readRange } from './transcripts';
+import { containsInterrupt, findTranscript, firstPrompt, lastCustomTitle, readLinesFrom, readRange, titleSources } from './transcripts';
 import { PtyBridge } from './ptyBridge';
-import { SessionStatus, SessionStore, SessionType } from './sessionStore';
+import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux } from './tmux';
 
 type ViewMessage =
@@ -25,17 +38,61 @@ type ViewMessage =
   | { type: 'setType'; id: string; value: SessionType | null }
   | { type: 'saveNotes'; id: string; notes: string }
   | { type: 'rename'; id: string; name: string }
-  | { type: 'delete'; id: string }
-  | { type: 'clearDone' }
   | { type: 'move'; id: string; beforeId: string | null; status: SessionStatus }
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
-  | { type: 'openFile'; text: string };
+  | { type: 'openFile'; text: string }
+  | { type: 'openOrchaFile'; file: string };
+
+function isTyped(record: SessionRecord): boolean {
+  return record.type !== null || record.typeInferred !== undefined;
+}
+
+function wantsLabels(record: SessionRecord): boolean {
+  const named = Boolean(record.name && record.nameSetAt) || record.nameAuto === 'title';
+  return !named || !isTyped(record);
+}
+
+function isSettled(record: SessionRecord, running: boolean): boolean {
+  return record.status === 'done' && !running;
+}
+
+function sizeOf(file: string): number | undefined {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return undefined;
+  }
+}
 
 function pathExists(candidate: string): boolean {
   return fs.existsSync(candidate);
 }
 
+function modifiedAt(file: string): number | undefined {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+function itemStamps(root: string): string {
+  try {
+    return fs
+      .readdirSync(root)
+      .filter((name) => name !== 'archive')
+      .map((name) => `${name}:${modifiedAt(path.join(root, name, 'STATUS.md'))}`)
+      .join(',');
+  } catch {
+    return '';
+  }
+}
+
 const POLL_MS = 2000;
+const EMPTY_ROOTS_TTL_MS = 30_000;
+const LABEL_HEAD_BYTES = 64 * 1024;
+const LABEL_TAIL_BYTES = 256 * 1024;
+const DORMANT_LABELS_PER_POLL = 5;
 
 export class SessionsView implements vscode.WebviewViewProvider {
   static readonly id = 'claudeSessions.sessions';
@@ -43,20 +100,31 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
   private readonly bridge: PtyBridge;
   private live = new Map<string, Live>();
+  private frozenLive = new Set<string>();
   private running = new Set<string>();
   private readonly transcriptOffsets = new Map<string, number>();
   private readonly renamedInClaude = new Map<string, Live>();
   private readonly interruptedAt = new Map<string, string>();
+  private readonly labelled = new Set<string>();
   private refreshQueued?: NodeJS.Timeout;
   private readonly pendingRenames = new Map<string, string>();
   private selected?: string;
   private readonly poll: NodeJS.Timeout;
+  private orchaRootsCache?: Promise<string[]>;
+  private orchaRootsResolvedAt = 0;
+  private orchaRootsStamp = '';
+  private orchaItems: OrchaItem[] = [];
+  private orcha?: { item: OrchaItem; statusModifiedAt?: number };
+  private readonly orchaScans = new Map<string, { offset: number; mentions: OrchaMentions }>();
+  private orchaScanning = false;
+  private readonly disposables: vscode.Disposable[];
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly store: SessionStore,
     private readonly tmux: Tmux,
     private readonly resume: (id: string) => Promise<void>,
+    private readonly orchaRoots: () => Promise<string[]>,
   ) {
     this.actions = new SessionActions(store, tmux, (id) => this.displayName(id));
     this.bridge = new PtyBridge(
@@ -69,6 +137,16 @@ export class SessionsView implements vscode.WebviewViewProvider {
       this.scheduleRefresh();
     });
     this.poll = setInterval(() => this.refresh(), POLL_MS);
+    const forgetRoots = () => {
+      this.orchaRootsCache = undefined;
+      this.scheduleRefresh();
+    };
+    this.disposables = [
+      vscode.workspace.onDidChangeWorkspaceFolders(forgetRoots),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration('claudeSessions.orchaRoots')) forgetRoots();
+      }),
+    ];
   }
 
   get selectedId(): string | undefined {
@@ -78,6 +156,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   dispose(): void {
     clearInterval(this.poll);
     this.bridge.detach();
+    for (const disposable of this.disposables) disposable.dispose();
   }
 
   async select(id: string): Promise<void> {
@@ -98,12 +177,100 @@ export class SessionsView implements vscode.WebviewViewProvider {
   async refresh(): Promise<void> {
     const previous = new Map([...this.running].map((id) => [id, this.stateOf(id)]));
     this.running = await this.tmux.running();
-    this.live = new Map(this.store.all().map((record) => [record.id, readLive(record.id)]));
+    const previousLive = this.live;
+    const previouslyFrozen = this.frozenLive;
+    this.frozenLive = new Set();
+    this.live = new Map(
+      this.store.all().map((record) => {
+        const settled = isSettled(record, this.running.has(record.id));
+        if (settled) this.frozenLive.add(record.id);
+        const kept = settled && previouslyFrozen.has(record.id) ? previousLive.get(record.id) : undefined;
+        return [record.id, kept ?? readLive(record.id)];
+      }),
+    );
     this.watchTranscripts();
+    this.autoLabel();
     this.markSelectedSeen();
     await this.applyLifecycle(previous);
     this.flushRenames();
+    await this.refreshOrcha();
     this.render();
+  }
+
+  private async refreshOrcha(): Promise<void> {
+    if (!this.orchaRootsCache) this.orchaRootsResolvedAt = Date.now();
+    const cached = (this.orchaRootsCache ??= this.orchaRoots().catch(() => []));
+    const roots = await cached;
+    if (!roots.length && Date.now() - this.orchaRootsResolvedAt > EMPTY_ROOTS_TTL_MS) this.orchaRootsCache = undefined;
+    const stamp = roots.map((root) => `${root}@${modifiedAt(root)}${itemStamps(root)}`).join('|');
+    if (stamp !== this.orchaRootsStamp) {
+      this.orchaRootsStamp = stamp;
+      this.orchaItems = roots.flatMap((root) => {
+        try {
+          return listOrchaItems(root);
+        } catch {
+          return [];
+        }
+      });
+    }
+    const record = this.selected ? this.store.get(this.selected) : undefined;
+    if (record) this.scanForOrcha(record.id);
+    const match = record && linkedOrchaItem(this.orchaItems, record.orchaSlug, this.displayName(record.id));
+    if (!match) {
+      this.orcha = undefined;
+      return;
+    }
+    if (record.typeInferred === true && !record.orchaSlug) this.actions.linkOrcha(record.id, match.slug);
+    const statusModifiedAt = modifiedAt(path.join(match.folder, 'STATUS.md'));
+    if (this.orcha?.item.folder === match.folder && this.orcha.statusModifiedAt === statusModifiedAt) return;
+    const item = readOrchaItem(match.folder);
+    this.orcha = item && { item, statusModifiedAt };
+  }
+
+  private scanForOrcha(id: string): void {
+    const file = this.live.get(id)?.transcriptPath;
+    if (!file || this.orchaScanning) return;
+    let size: number;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      return;
+    }
+    const previous = this.orchaScans.get(file);
+    const scan = previous && previous.offset <= size ? previous : { offset: 0, mentions: emptyOrchaMentions() };
+    this.orchaScans.set(file, scan);
+    const link = () => {
+      const mention = mentionedOrchaSlug(scan.mentions, this.orchaItems);
+      const record = this.store.get(id);
+      if (!mention || !record || mention.slug === record.orchaSlug) return;
+      const write =
+        mention.source === 'command' ||
+        (!linkedOrchaItem(this.orchaItems, record.orchaSlug, undefined) && !linkedOrchaItem(this.orchaItems, undefined, this.displayName(id)));
+      if (write) this.actions.linkOrcha(id, mention.slug);
+    };
+    if (scan.offset === size) return link();
+    this.orchaScanning = true;
+    readLinesFrom(file, scan.offset, size, (line) => collectOrchaMentions(line, scan.mentions))
+      .then((offset) => {
+        scan.offset = offset;
+        link();
+      })
+      .catch(() => this.orchaScans.delete(file))
+      .finally(() => {
+        this.orchaScanning = false;
+      });
+  }
+
+  private orchaPanel() {
+    if (!this.orcha) return null;
+    const { folder, slug, stage, current, nextStep, blockers, prs } = this.orcha.item;
+    const files = ORCHA_FILES.filter((file) => fs.existsSync(path.join(folder, file)));
+    return { slug, stage, current, nextStep, blockers, prs, files };
+  }
+
+  private async openOrchaFile(file: string): Promise<void> {
+    if (!this.orcha || !ORCHA_FILES.includes(file)) return;
+    await vscode.window.showTextDocument(vscode.Uri.file(path.join(this.orcha.item.folder, file)), { preview: false });
   }
 
   private noteInterrupt(keystroke: string): void {
@@ -121,9 +288,12 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private markSelectedSeen(): void {
     const id = this.selected;
     if (!id || !this.view?.visible) return;
+    const record = this.store.get(id);
+    if (!record) return;
     const activity = this.activityAt(id);
-    const seen = this.store.get(id)?.seenAt;
-    if (activity && (!seen || Date.parse(activity) > Date.parse(seen))) this.store.update(id, { seenAt: new Date().toISOString() });
+    const seen = record.seenAt;
+    const newActivity = activity && (!seen || Date.parse(activity) > Date.parse(seen));
+    if (newActivity || waitingDue(record, Date.now())) this.store.update(id, { seenAt: new Date().toISOString() });
   }
 
   private attentionInputs(): AttentionInput[] {
@@ -134,6 +304,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       state: this.stateOf(record.id),
       activityAt: this.activityAt(record.id),
       seenAt: record.seenAt,
+      statusChangedAt: record.statusChangedAt,
     }));
   }
 
@@ -187,7 +358,40 @@ export class SessionsView implements vscode.WebviewViewProvider {
       const title = lastCustomTitle(chunk);
       if (title) this.renamedInClaude.set(id, { state: 'idle', title, updatedAt: now });
       if (containsInterrupt(chunk)) this.interruptedAt.set(id, now);
+      if (this.labelled.has(id)) this.applyLabels(id, chunk, chunk);
     }
+  }
+
+  private autoLabel(): void {
+    let dormantBudget = DORMANT_LABELS_PER_POLL;
+    for (const record of this.store.all()) {
+      if (this.labelled.has(record.id)) continue;
+      const running = this.running.has(record.id);
+      if (!wantsLabels(record) || (record.name && isSettled(record, running) && isTyped(record))) {
+        this.labelled.add(record.id);
+        continue;
+      }
+      if (!running && dormantBudget-- <= 0) continue;
+      const file = this.live.get(record.id)?.transcriptPath ?? (running ? undefined : findTranscript(record.id));
+      const size = file ? sizeOf(file) : undefined;
+      if (file && size !== undefined) {
+        const head = record.type === null ? readRange(file, 0, Math.min(size, LABEL_HEAD_BYTES)) : '';
+        this.applyLabels(record.id, head, readRange(file, Math.max(0, size - LABEL_TAIL_BYTES), size));
+      } else if (running) {
+        continue;
+      }
+      this.labelled.add(record.id);
+    }
+  }
+
+  private applyLabels(id: string, head: string, tail: string): void {
+    const record = this.store.get(id);
+    if (!record) return;
+    const changes = {
+      ...autoNameChange(record, autoName(titleSources(tail))),
+      ...typeChange(record, record.type === null ? firstPrompt(head) : undefined),
+    };
+    if (Object.keys(changes).length) this.store.update(id, changes);
   }
 
   async offerRestore(memory: vscode.Memento): Promise<void> {
@@ -249,6 +453,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   rename(id: string, rawName: string): void {
     const name = rawName.trim().replace(/\s+/g, ' ') || undefined;
     this.actions.setName(id, name);
+    this.labelled.delete(id);
     if (name) this.pendingRenames.set(id, name);
     else this.pendingRenames.delete(id);
     this.flushRenames();
@@ -326,9 +531,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'rename':
         this.rename(message.id, message.name);
         break;
-      case 'delete':
-        this.actions.delete(message.id);
-        break;
       case 'move':
         this.move(message.id, message.beforeId, message.status);
         break;
@@ -338,8 +540,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'openFile':
         this.openFile(message.text);
         break;
-      case 'clearDone':
-        this.actions.deleteMany(this.store.all().filter((record) => record.status === 'done').map((record) => record.id));
+      case 'openOrchaFile':
+        this.openOrchaFile(message.file);
         break;
     }
   }
@@ -423,7 +625,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     });
     const count = rows.filter((row) => row.needsYou).length;
     this.view.badge = count ? { value: count, tooltip: `${count} Claude session${count === 1 ? ' needs' : 's need'} you` } : undefined;
-    this.view.webview.postMessage({ type: 'state', rows, terminal: this.terminalSettings() });
+    this.view.webview.postMessage({ type: 'state', rows, orcha: this.orchaPanel(), terminal: this.terminalSettings() });
   }
 
   private terminalSettings() {
@@ -439,7 +641,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private html(webview: vscode.Webview, media: vscode.Uri): string {
     const nonce = crypto.randomBytes(16).toString('base64');
     const uri = (...parts: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(media, ...parts));
-    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-web-links.js', 'vendor/addon-clipboard.js', 'sessions.js'];
+    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-web-links.js', 'vendor/addon-clipboard.js', 'search.js', 'sessions.js'];
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -457,6 +659,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         <button id="more" class="split-more" aria-label="More ways to start"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></button>
       </div>
     </div>
+    <div class="search-wrap"><input id="search" class="search" type="search" placeholder="Search names and notes" aria-label="Search sessions" spellcheck="false"></div>
     <div id="chips" class="chips"></div>
     <div id="groups"></div>
     <section id="notes" class="notes" hidden>
@@ -485,8 +688,22 @@ export class SessionsView implements vscode.WebviewViewProvider {
     </footer>
   </aside>
   <main class="pane">
-    <div id="terminal" class="terminal"></div>
-    <div id="placeholder" class="placeholder">Pick a session, or start a new one.</div>
+    <header id="orcha" class="orcha" hidden>
+      <div class="orcha-line">
+        <svg class="orcha-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="4" cy="4" r="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M5.5 4h3a2 2 0 0 1 2 2v4.5"/></svg>
+        <i id="orcha-stage" class="stage-chip"></i>
+        <span id="orcha-slug" class="orcha-slug"></span>
+        <i id="orcha-blocked" class="orcha-blocked" title="Blocked" hidden></i>
+        <span id="orcha-now" class="orcha-now"></span>
+        <span id="orcha-links" class="orcha-links"></span>
+        <button id="orcha-toggle" class="icon-button" aria-label="Expand orcha item"><svg class="chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 6l4 4 4-4"/></svg></button>
+      </div>
+      <div id="orcha-body" class="orcha-body"></div>
+    </header>
+    <div class="terminal-wrap">
+      <div id="terminal" class="terminal"></div>
+      <div id="placeholder" class="placeholder">Pick a session, or start a new one.</div>
+    </div>
   </main>
 </div>
 <div id="type-menu" class="popover" hidden></div>

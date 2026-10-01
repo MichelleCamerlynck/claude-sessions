@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { containsInterrupt, lastCustomTitle, readRange, recentTranscripts, summarizeTranscript } from '../transcripts';
+import { containsInterrupt, firstPrompt, lastCustomTitle, readRange, recentTranscripts, summarizeTranscript } from '../transcripts';
 
 const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
 
@@ -71,4 +71,23 @@ test('a prompt that merely mentions an interrupt is not one', () => {
   const assistant = lines({ type: 'assistant', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
   assert.equal(containsInterrupt(quoted), false);
   assert.equal(containsInterrupt(assistant), false);
+});
+
+test('firstPrompt skips meta entries and reminders and reads slash commands with their args', () => {
+  const text = lines(
+    { type: 'user', isMeta: true, message: { content: 'meta' } },
+    { type: 'user', message: { content: '<system-reminder>\nnamed</system-reminder>' } },
+    { type: 'user', message: { content: '<command-message>ff</command-message>\n<command-name>/ff</command-name>\n<command-args>mine</command-args>' } },
+    { type: 'user', message: { content: 'second prompt' } },
+  );
+  assert.equal(firstPrompt(text), '/ff mine');
+});
+
+test('firstPrompt reads text parts and ignores tool results', () => {
+  const text = lines(
+    { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } },
+    { type: 'user', message: { content: [{ type: 'text', text: 'fix the importer' }] } },
+  );
+  assert.equal(firstPrompt(text), 'fix the importer');
+  assert.equal(firstPrompt(lines({ type: 'ai-title', aiTitle: 'x' })), undefined);
 });

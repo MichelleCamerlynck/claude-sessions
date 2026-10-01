@@ -239,11 +239,11 @@
           "group": "1@0"
         },
         {
-          "command": "claudeSessions.status.waiting",
+          "command": "claudeSessions.status.hold",
           "group": "1@1"
         },
         {
-          "command": "claudeSessions.status.hold",
+          "command": "claudeSessions.status.waiting",
           "group": "1@2"
         },
         {

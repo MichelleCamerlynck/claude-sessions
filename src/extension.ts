@@ -71,7 +71,15 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
-  const view = new SessionsView(context.extensionUri, store, tmux, resume);
+  const orchaRoots = async (): Promise<string[]> => {
+    const configured = vscode.workspace.getConfiguration('claudeSessions').get<string[]>('orchaRoots') ?? [];
+    if (configured.length) return configured.map((root) => root.replace(/^~(?=$|\/)/, os.homedir()));
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+    const repoRoots = await Promise.all(folders.map((folder) => gitRoot(folder)));
+    return [...new Set(repoRoots.filter((root): root is string => Boolean(root)).flatMap(findOrchaRoots))];
+  };
+
+  const view = new SessionsView(context.extensionUri, store, tmux, resume, orchaRoots);
 
   const start = async (cwd: string, options: LaunchOptions = {}, extras: Partial<SessionRecord> = {}) => {
     const id = crypto.randomUUID();
@@ -102,7 +110,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showErrorMessage(`Claude Sessions: ${(error as Error).message}`);
       }
     });
-  const statuses: SessionStatus[] = ['active', 'waiting', 'hold', 'windingDown', 'done'];
+  const statuses: SessionStatus[] = ['active', 'hold', 'waiting', 'windingDown', 'done'];
   const types: [string, SessionType | null][] = [['issue', 'issue'], ['bug', 'bug'], ['misc', 'misc'], ['none', null]];
 
   context.subscriptions.push(
@@ -165,14 +173,6 @@ export function activate(context: vscode.ExtensionContext): void {
     await view.select(id);
   };
 
-  const orchaRoots = async (): Promise<string[]> => {
-    const configured = vscode.workspace.getConfiguration('claudeSessions').get<string[]>('orchaRoots') ?? [];
-    if (configured.length) return configured.map((root) => root.replace(/^~(?=$|\/)/, os.homedir()));
-    const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
-    const repoRoots = await Promise.all(folders.map((folder) => gitRoot(folder)));
-    return [...new Set(repoRoots.filter((root): root is string => Boolean(root)).flatMap(findOrchaRoots))];
-  };
-
   const sessionForOrcha = async () => {
     const roots = await orchaRoots();
     const items = roots.flatMap((root) => listOrchaItems(root).map((item) => ({ ...item, root })));
@@ -193,7 +193,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const { slug, session, root } = picked.item;
     const open = view.findOpenSession(slug, session);
     if (open) {
-      if (!store.get(open)?.orchaSlug) store.update(open, { orchaSlug: slug });
+      if (!store.get(open)?.orchaSlug) view.actions.linkOrcha(open, slug);
       await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
       await view.select(open);
       return;
