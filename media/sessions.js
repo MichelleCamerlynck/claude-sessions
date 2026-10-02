@@ -177,7 +177,13 @@ function formatIdle(since) {
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
 
+function doneAgo(since) {
+  const ago = formatIdle(since);
+  return ago === 'just now' ? 'Done just now' : `Done ${ago} ago`;
+}
+
 function meta(row) {
+  if (row.status === 'done' && !row.running) return `${doneAgo(row.statusChangedAt)} · click to resume`;
   if (!row.running) return 'Dormant · click to resume';
   if (row.stale && row.activityAt) return `Idle ${formatIdle(row.activityAt)} · wind down?`;
   if (row.status === 'waiting') {
@@ -456,6 +462,10 @@ function dropTarget(event, row) {
   return { after, beforeId: after ? rows[index + 1]?.id ?? null : row.id };
 }
 
+function reordersWithinDone(status) {
+  return status === 'done' && rows.find((candidate) => candidate.id === dragging)?.status === 'done';
+}
+
 function makeDraggable(node, row) {
   node.draggable = true;
   node.addEventListener('dragstart', (event) => {
@@ -470,13 +480,14 @@ function makeDraggable(node, row) {
     render();
   });
   node.addEventListener('dragover', (event) => {
-    if (!dragging || dragging === row.id) return;
+    if (!dragging || dragging === row.id || reordersWithinDone(row.status)) return;
     event.preventDefault();
     clearDropMarks();
-    node.classList.add(dropTarget(event, row).after ? 'drop-after' : 'drop-before');
+    if (row.status === 'done') document.querySelector('.group[data-status="done"]')?.classList.add('drop-into');
+    else node.classList.add(dropTarget(event, row).after ? 'drop-after' : 'drop-before');
   });
   node.addEventListener('drop', (event) => {
-    if (!dragging || dragging === row.id) return;
+    if (!dragging || dragging === row.id || reordersWithinDone(row.status)) return;
     event.preventDefault();
     const { beforeId } = dropTarget(event, row);
     post({ type: 'move', id: dragging, beforeId: beforeId === dragging ? null : beforeId, status: row.status });
@@ -485,13 +496,13 @@ function makeDraggable(node, row) {
 
 function makeGroupDropTarget(header, group, members) {
   header.addEventListener('dragover', (event) => {
-    if (!dragging) return;
+    if (!dragging || reordersWithinDone(group.status)) return;
     event.preventDefault();
     clearDropMarks();
     header.classList.add('drop-into');
   });
   header.addEventListener('drop', (event) => {
-    if (!dragging) return;
+    if (!dragging || reordersWithinDone(group.status)) return;
     event.preventDefault();
     const first = members.find((member) => member.id !== dragging);
     post({ type: 'move', id: dragging, beforeId: first?.id ?? null, status: group.status });
@@ -564,9 +575,11 @@ function render() {
   const children = [];
   for (const group of GROUPS) {
     const members = visible.filter((row) => row.status === group.status);
+    if (group.status === 'done') members.sort((a, b) => b.statusChangedAt.localeCompare(a.statusChangedAt));
     if (!members.length && searching) continue;
     const folded = collapsed[group.status] && !searching;
     const header = el('button', `group${folded ? ' collapsed' : ''}`);
+    header.dataset.status = group.status;
     header.appendChild(svgIcon('M4 6l4 4 4-4', 10, 'chev'));
     header.appendChild(document.createTextNode(group.label));
     header.appendChild(el('span', 'count', String(members.length)));
@@ -672,7 +685,7 @@ document.addEventListener('keydown', (event) => {
   closeTypeMenu();
 });
 setInterval(() => {
-  if (rows.some((row) => row.status === 'windingDown')) render();
+  if (rows.some((row) => ['windingDown', 'waiting', 'done'].includes(row.status))) render();
 }, 60000);
 
 render();
