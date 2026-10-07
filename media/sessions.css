@@ -24,12 +24,38 @@ body {
 .layout { display: flex; height: 100vh; }
 .list {
   width: 260px;
+  max-width: calc(100vw - 240px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
   overflow: hidden;
 }
+.splitter {
+  width: 4px;
+  margin: 0 -2px;
+  flex-shrink: 0;
+  z-index: 1;
+  cursor: col-resize;
+}
+.splitter:hover, .splitter.dragging { background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder)); }
+.list-show {
+  display: none;
+  width: 18px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.list-show:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2)); }
+body.list-hidden .list, body.list-hidden .splitter { display: none; }
+body.list-hidden .list-show { display: flex; }
+body.resizing { cursor: col-resize; user-select: none; }
 .pane {
   flex-grow: 1;
   min-width: 0;
@@ -53,7 +79,8 @@ body {
 
 button { font-family: inherit; }
 
-.top { padding: 10px 12px 4px; }
+.top { padding: 10px 12px 4px; display: flex; align-items: center; gap: 4px; }
+.top .split { flex-grow: 1; }
 .search-wrap { padding: 8px 12px 0; }
 .search {
   width: 100%;

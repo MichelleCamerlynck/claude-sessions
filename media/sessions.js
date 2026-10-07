@@ -41,6 +41,8 @@ let focusNotesFor = null;
 let notesCollapsed = saved.notesCollapsed ?? false;
 let orcha = null;
 let orchaCollapsed = saved.orchaCollapsed ?? true;
+let listWidth = saved.listWidth ?? 260;
+let listHidden = saved.listHidden ?? false;
 let renaming = null;
 let dragging = null;
 let linkRequest = 0;
@@ -77,7 +79,7 @@ let term;
 let fit;
 let fontKey = '';
 
-const persist = () => vscode.setState({ filter, query, collapsed, notesCollapsed, orchaCollapsed });
+const persist = () => vscode.setState({ filter, query, collapsed, notesCollapsed, orchaCollapsed, listWidth, listHidden });
 const post = (message) => vscode.postMessage(message);
 
 function el(tag, className, text) {
@@ -708,6 +710,50 @@ window.addEventListener('message', (event) => {
   }
 });
 
+const LIST_MIN_WIDTH = 180;
+const LIST_HIDE_BELOW = 100;
+const PANE_MIN_WIDTH = 240;
+
+function applyList() {
+  document.querySelector('.list').style.width = `${listWidth}px`;
+  document.body.classList.toggle('list-hidden', listHidden);
+}
+
+function setListHidden(hidden) {
+  listHidden = hidden;
+  applyList();
+  persist();
+}
+
+function startListResize(event) {
+  if (event.button !== 0) return;
+  const splitter = event.currentTarget;
+  const left = document.querySelector('.list').getBoundingClientRect().left;
+  splitter.setPointerCapture(event.pointerId);
+  splitter.classList.add('dragging');
+  document.body.classList.add('resizing');
+  const move = (moveEvent) => {
+    const width = moveEvent.clientX - left;
+    if (width < LIST_HIDE_BELOW) return setListHidden(true);
+    listWidth = Math.round(Math.min(Math.max(width, LIST_MIN_WIDTH), window.innerWidth - PANE_MIN_WIDTH));
+    listHidden = false;
+    applyList();
+  };
+  const stop = () => {
+    splitter.removeEventListener('pointermove', move);
+    splitter.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    persist();
+  };
+  splitter.addEventListener('pointermove', move);
+  splitter.addEventListener('lostpointercapture', stop, { once: true });
+}
+
+applyList();
+document.getElementById('splitter').addEventListener('pointerdown', startListResize);
+document.getElementById('splitter').addEventListener('dblclick', () => setListHidden(true));
+document.getElementById('list-hide').addEventListener('click', () => setListHidden(true));
+document.getElementById('list-show').addEventListener('click', () => setListHidden(false));
 document.getElementById('new').addEventListener('click', () => post({ type: 'newSession' }));
 const search = document.getElementById('search');
 search.value = query;

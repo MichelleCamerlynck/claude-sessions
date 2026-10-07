@@ -762,6 +762,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         <button id="new" class="split-main"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>New session</button>
         <button id="more" class="split-more" aria-label="More ways to start"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></button>
       </div>
+      <button id="list-hide" class="icon-button" title="Hide the session list" aria-label="Hide the session list"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4l-4 4 4 4"/></svg></button>
     </div>
     <div class="search-wrap"><input id="search" class="search" type="search" placeholder="Search names and notes" aria-label="Search sessions" spellcheck="false"></div>
     <div id="chips" class="chips"></div>
@@ -791,6 +792,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
       </div>
     </footer>
   </aside>
+  <div id="splitter" class="splitter" title="Drag to resize, double-click to hide"></div>
+  <button id="list-show" class="list-show" title="Show the session list" aria-label="Show the session list"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 4l4 4-4 4"/></svg></button>
   <main class="pane">
     <header id="orcha" class="orcha" hidden>
       <div class="orcha-line">
