@@ -61,3 +61,12 @@ test('sendLine types a line and presses Enter', { skip: !hasTmux }, async () => 
 test('killing an unknown session does not throw', { skip: !hasTmux }, async () => {
   await tmux.kill('never-existed');
 });
+
+test('respawning a session restarts its command and keeps the session id in the env', { skip: !hasTmux }, async () => {
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'claude-sessions-tmux-')), 'env.txt');
+  await tmux.start('s-respawn', os.tmpdir(), 'sleep 30');
+  await tmux.respawn('s-respawn', os.tmpdir(), `printf %s "$CLAUDE_SESSIONS_ID" > ${out}; sleep 30`);
+  await waitFor(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8') === 's-respawn');
+  assert.ok((await tmux.running()).has('s-respawn'));
+  await tmux.kill('s-respawn');
+});

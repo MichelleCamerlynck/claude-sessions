@@ -124,6 +124,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onSession('claudeSessions.rename', (id) => view.startRename(id)),
     onSession('claudeSessions.editNotes', (id) => view.openNotes(id)),
     onSession('claudeSessions.copyId', (id) => view.actions.copyId(id)),
+    onSession('claudeSessions.reloadClaude', (id) => view.reloadClaude(id)),
     onSession('claudeSessions.stop', (id) => view.actions.stop(id)),
     onSession('claudeSessions.delete', (id) => view.actions.delete(id)),
     onSession('claudeSessions.pickType', (id) => view.pickType(id)),

@@ -8,6 +8,11 @@ export function tmuxEnv(): NodeJS.ProcessEnv {
   return { ...process.env, LANG: process.env.LANG || 'en_US.UTF-8', TERM: 'xterm-256color' };
 }
 
+function shellRunning(claudeCommand: string): string[] {
+  const shell = process.env.SHELL || '/bin/zsh';
+  return [shell, '-l', '-i', '-c', `${claudeCommand}; exec ${shell} -l`];
+}
+
 export class Tmux {
   constructor(
     private readonly configPath: string,
@@ -37,15 +42,25 @@ export class Tmux {
   }
 
   async start(sessionId: string, cwd: string, claudeCommand: string): Promise<void> {
-    const shell = process.env.SHELL || '/bin/zsh';
-    const inner = `${claudeCommand}; exec ${shell} -l`;
     await this.run([
       'new-session', '-d',
       '-s', sessionId,
       '-c', cwd || os.homedir(),
       '-x', '200', '-y', '50',
       '-e', `${SESSION_ENV}=${sessionId}`,
-      shell, '-l', '-i', '-c', inner,
+      '-e', 'FORCE_HYPERLINK=1',
+      ...shellRunning(claudeCommand),
+    ]);
+  }
+
+  async respawn(sessionId: string, cwd: string, claudeCommand: string): Promise<void> {
+    await this.run([
+      'respawn-pane', '-k',
+      '-t', sessionId,
+      '-c', cwd || os.homedir(),
+      '-e', `${SESSION_ENV}=${sessionId}`,
+      '-e', 'FORCE_HYPERLINK=1',
+      ...shellRunning(claudeCommand),
     ]);
   }
 

@@ -70,6 +70,11 @@
         "category": "Claude Sessions"
       },
       {
+        "command": "claudeSessions.reloadClaude",
+        "title": "Reload Claude (Fixes a Blank View)",
+        "category": "Claude Sessions"
+      },
+      {
         "command": "claudeSessions.stop",
         "title": "Stop Claude, Keep Session",
         "category": "Claude Sessions"
@@ -221,6 +226,11 @@
           "command": "claudeSessions.copyId",
           "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
           "group": "3_misc@1"
+        },
+        {
+          "command": "claudeSessions.reloadClaude",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "3_misc@2"
         },
         {
           "command": "claudeSessions.stop",

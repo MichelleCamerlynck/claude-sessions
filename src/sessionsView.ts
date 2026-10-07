@@ -32,6 +32,7 @@ import {
   readRange,
   titleSources,
 } from './transcripts';
+import { claudeCommand } from './claudeCommand';
 import { PtyBridge } from './ptyBridge';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux } from './tmux';
@@ -193,6 +194,26 @@ export class SessionsView implements vscode.WebviewViewProvider {
       this.bridge.attach(id);
     }
     this.view?.webview.postMessage({ type: 'focusTerminal' });
+  }
+
+  async reloadClaude(id: string): Promise<void> {
+    const record = this.store.get(id);
+    if (!record) return;
+    if (!this.running.has(id)) {
+      await this.select(id);
+      return;
+    }
+    const state = this.stateOf(id);
+    if (state === 'working' || state === 'background' || state === 'blocked') {
+      const choice = await vscode.window.showWarningMessage(
+        `Reload "${this.displayName(id) ?? 'this session'}" while Claude is busy?`,
+        { modal: true, detail: 'Restarts Claude on the same conversation. The turn in progress is cut off.' },
+        'Reload',
+      );
+      if (choice !== 'Reload') return;
+    }
+    await this.tmux.respawn(id, record.cwd, claudeCommand(id, { resume: true }));
+    if (this.selected === id) this.view?.webview.postMessage({ type: 'focusTerminal' });
   }
 
   async refresh(): Promise<void> {
@@ -724,7 +745,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private html(webview: vscode.Webview, media: vscode.Uri): string {
     const nonce = crypto.randomBytes(16).toString('base64');
     const uri = (...parts: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(media, ...parts));
-    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-web-links.js', 'vendor/addon-clipboard.js', 'search.js', 'names.js', 'sessions.js'];
+    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-clipboard.js', 'search.js', 'webLinks.js', 'names.js', 'sessions.js'];
     return `<!doctype html>
 <html lang="en">
 <head>

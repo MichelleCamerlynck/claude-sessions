@@ -44,6 +44,7 @@ let orchaCollapsed = saved.orchaCollapsed ?? true;
 let renaming = null;
 let dragging = null;
 let linkRequest = 0;
+let hoveredLink = null;
 const linkCallbacks = new Map();
 const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT', 'KeyJ']);
 const MAC_EDITING_KEYS = [
@@ -68,6 +69,8 @@ function macEditingSequence(event) {
   );
   return match?.send;
 }
+// Claude breaks long words a column or two short of the right edge.
+const WRAP_EDGE_SLACK = 3;
 const FILE_PATTERN = /(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)+(?:[\w@+-][\w.@+-]*)?(?::\d+){0,2}|[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
 let notesTimer;
 let term;
@@ -136,12 +139,35 @@ function ensureTerminal(settings) {
     return;
   }
   fontKey = key;
-  term = new Terminal({ ...settings, theme: terminalTheme(), allowProposedApi: true, scrollback: 0 });
+  term = new Terminal({
+    ...settings,
+    theme: terminalTheme(),
+    allowProposedApi: true,
+    scrollback: 0,
+    linkHandler: {
+      allowNonHttpProtocols: true,
+      activate: (_event, uri) => openHyperlink(uri),
+      hover: (_event, uri) => (hoveredLink = { uri, open: () => openHyperlink(uri) }),
+      leave: (_event, uri) => {
+        if (hoveredLink?.uri === uri) hoveredLink = null;
+      },
+    },
+  });
   fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  term.loadAddon(new WebLinksAddon.WebLinksAddon((_event, url) => post({ type: 'openLink', url })));
   term.loadAddon(new ClipboardAddon.ClipboardAddon());
   term.open(document.getElementById('terminal'));
+  // tmux and Claude redraw on the click itself, which cancels xterm's own press-and-release activation.
+  document.getElementById('terminal').addEventListener(
+    'mousedown',
+    (event) => {
+      if (event.button !== 0 || !hoveredLink) return;
+      event.preventDefault();
+      event.stopPropagation();
+      hoveredLink.open();
+    },
+    true,
+  );
   term.onData((data) => post({ type: 'input', data }));
   term.attachCustomKeyEventHandler((event) => {
     const sequence = macEditingSequence(event);
@@ -155,6 +181,7 @@ function ensureTerminal(settings) {
     const shortcut = event.key === 'F2' || (event.ctrlKey && event.altKey && SHORTCUT_CODES.has(event.code));
     return !shortcut;
   });
+  term.registerLinkProvider({ provideLinks: provideWebLinks });
   term.registerLinkProvider({ provideLinks: provideFileLinks });
   new ResizeObserver(() => sendSize()).observe(document.getElementById('terminal'));
   new MutationObserver(() => {
@@ -413,40 +440,76 @@ function renderChips() {
   );
 }
 
-function logicalLine(lineNumber) {
-  const buffer = term.buffer.active;
-  let first = lineNumber - 1;
-  while (first > 0 && buffer.getLine(first)?.isWrapped) first--;
-  let last = lineNumber - 1;
-  while (buffer.getLine(last + 1)?.isWrapped) last++;
-  let text = '';
-  for (let row = first; row <= last; row++) {
-    text += buffer.getLine(row)?.translateToString(row === last) ?? '';
-  }
-  return { text, firstRow: first };
+function openHyperlink(uri) {
+  if (uri.startsWith('file://')) post({ type: 'openFile', text: decodeURIComponent(new URL(uri).pathname) });
+  else post({ type: 'openLink', url: uri });
 }
 
-function cellAt(offset, firstRow) {
-  return { x: (offset % term.cols) + 1, y: firstRow + Math.floor(offset / term.cols) + 1 };
+function screenRows() {
+  const buffer = term.buffer.active;
+  const rows = [];
+  for (let y = 0; y < buffer.length; y++) {
+    const line = buffer.getLine(y);
+    let text = '';
+    const cells = [];
+    let lastFilled = -1;
+    for (let x = 0; x < term.cols; x++) {
+      const cell = line?.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const chars = cell.getChars() || ' ';
+      if (chars !== ' ') lastFilled = x + cell.getWidth() - 1;
+      for (let i = 0; i < chars.length; i++) cells.push(x);
+      text += chars;
+    }
+    rows.push({ text, cells, reachesEdge: lastFilled >= term.cols - WRAP_EDGE_SLACK });
+  }
+  return rows;
+}
+
+function onLine(links, lineNumber) {
+  return links.filter((link) => link.segments.some((segment) => segment.row === lineNumber - 1));
+}
+
+function xtermLink(rows, link, open) {
+  const first = link.segments[0];
+  const last = link.segments[link.segments.length - 1];
+  const target = { open };
+  return {
+    text: link.url,
+    range: {
+      start: { x: rows[first.row].cells[first.start] + 1, y: first.row + 1 },
+      end: { x: rows[last.row].cells[last.end - 1] + 1, y: last.row + 1 },
+    },
+    activate: open,
+    hover: () => (hoveredLink = target),
+    leave: () => {
+      if (hoveredLink === target) hoveredLink = null;
+    },
+  };
+}
+
+function provideWebLinks(lineNumber, callback) {
+  const rows = screenRows();
+  const links = onLine(findWebLinks(rows), lineNumber).map((link) =>
+    xtermLink(rows, link, () => post({ type: 'openLink', url: link.url })),
+  );
+  callback(links.length ? links : undefined);
 }
 
 function provideFileLinks(lineNumber, callback) {
-  const { text, firstRow } = logicalLine(lineNumber);
-  const matches = [...text.matchAll(FILE_PATTERN)].filter((match) => match[0].includes('/') || match[0].includes(':'));
+  const rows = screenRows();
+  const matches = onLine(findWrappedMatches(rows, FILE_PATTERN), lineNumber).filter(
+    (link) => link.url.includes('/') || link.url.includes(':'),
+  );
   if (!matches.length) return callback(undefined);
   const requestId = ++linkRequest;
   linkCallbacks.set(requestId, (valid) => {
     const links = matches
-      .filter((match) => valid.includes(match[0]))
-      .map((match) => ({
-        text: match[0],
-        range: { start: cellAt(match.index, firstRow), end: cellAt(match.index + match[0].length - 1, firstRow) },
-        activate: () => post({ type: 'openFile', text: match[0] }),
-      }))
-      .filter((link) => link.range.start.y <= lineNumber && link.range.end.y >= lineNumber);
+      .filter((link) => valid.includes(link.url))
+      .map((link) => xtermLink(rows, link, () => post({ type: 'openFile', text: link.url })));
     callback(links.length ? links : undefined);
   });
-  post({ type: 'checkLinks', requestId, candidates: [...new Set(matches.map((match) => match[0]))] });
+  post({ type: 'checkLinks', requestId, candidates: [...new Set(matches.map((link) => link.url))] });
 }
 
 function clearDropMarks() {
