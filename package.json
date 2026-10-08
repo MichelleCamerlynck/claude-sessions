@@ -70,6 +70,11 @@
         "category": "Claude Sessions"
       },
       {
+        "command": "claudeSessions.toggleList",
+        "title": "Toggle Session List",
+        "category": "Claude Sessions"
+      },
+      {
         "command": "claudeSessions.reloadClaude",
         "title": "Reload Claude (Fixes a Blank View)",
         "category": "Claude Sessions"
@@ -361,6 +366,11 @@
       {
         "command": "claudeSessions.nextNeedingYou",
         "key": "ctrl+alt+j"
+      },
+      {
+        "command": "claudeSessions.toggleList",
+        "key": "ctrl+alt+b",
+        "when": "focusedView == 'claudeSessions.sessions'"
       }
     ]
   },

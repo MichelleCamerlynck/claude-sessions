@@ -150,6 +150,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeSessions.resumeExisting', () => resumeExisting()),
     vscode.commands.registerCommand('claudeSessions.newSessionForOrcha', () => sessionForOrcha()),
     vscode.commands.registerCommand('claudeSessions.nextNeedingYou', () => view.jumpToNextNeedingYou()),
+    vscode.commands.registerCommand('claudeSessions.toggleList', () => view.toggleList()),
   );
 
   const resumeExisting = async () => {

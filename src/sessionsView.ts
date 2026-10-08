@@ -369,6 +369,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
     await this.select(next);
   }
 
+  toggleList(): void {
+    this.view?.webview.postMessage({ type: 'toggleList' });
+  }
+
   private scheduleRefresh(): void {
     if (this.refreshQueued) return;
     this.refreshQueued = setTimeout(() => {

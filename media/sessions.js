@@ -48,7 +48,7 @@ let dragging = null;
 let linkRequest = 0;
 let hoveredLink = null;
 const linkCallbacks = new Map();
-const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT', 'KeyJ']);
+const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT', 'KeyJ', 'KeyB']);
 const MAC_EDITING_KEYS = [
   { meta: true, key: 'Backspace', send: '\x15' },
   { alt: true, key: 'Backspace', send: '\x17' },
@@ -687,6 +687,9 @@ window.addEventListener('message', (event) => {
       break;
     case 'reset':
       term?.reset();
+      break;
+    case 'toggleList':
+      setListHidden(!listHidden);
       break;
     case 'focusTerminal':
       term?.focus();
