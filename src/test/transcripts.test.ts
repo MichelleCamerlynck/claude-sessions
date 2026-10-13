@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { containsInterrupt, firstExchange, firstTaskPrompt, lastCustomTitle, readRange, recentTranscripts, summarizeTranscript } from '../transcripts';
+import { containsInterrupt, firstExchange, firstTaskPrompt, firstUrl, hasConversation, lastCustomTitle, promptLinks, readRange, recentTranscripts, recentTurns, summarizeTranscript, transcriptView } from '../transcripts';
 
 const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
 
@@ -154,4 +154,156 @@ test('a prompt opening with pasted content is a prompt, a reminder-only entry is
 test('firstTaskPrompt needs no reply', () => {
   assert.equal(firstTaskPrompt(lines({ type: 'user', message: { content: [{ type: 'text', text: 'fix the importer' }] } })), 'fix the importer');
   assert.equal(firstTaskPrompt(lines({ type: 'user', message: { content: '<command-name>/rename</command-name>\n<command-args>x</command-args>' } })), undefined);
+});
+
+test('firstUrl takes the first http(s) link in the prompt', () => {
+  assert.equal(
+    firstUrl('help debug this https://qargotms.slack.com/archives/C023CJ9G6LR/p1785424150074009 and https://github.com/x/y/pull/1'),
+    'https://qargotms.slack.com/archives/C023CJ9G6LR/p1785424150074009',
+  );
+  assert.equal(firstUrl('see http://example.com/a?b=1#c'), 'http://example.com/a?b=1#c');
+});
+
+test('firstUrl drops trailing punctuation and wrapping brackets', () => {
+  assert.equal(firstUrl('look at https://github.com/x/y/pull/1.'), 'https://github.com/x/y/pull/1');
+  assert.equal(firstUrl('(https://www.notion.so/qargo/abc), then'), 'https://www.notion.so/qargo/abc');
+  assert.equal(firstUrl('<https://qargotms.slack.com/archives/C1/p2|thread>'), 'https://qargotms.slack.com/archives/C1/p2');
+  assert.equal(firstUrl('[PR](https://github.com/x/y/pull/2)'), 'https://github.com/x/y/pull/2');
+  assert.equal(firstUrl('**https://x.com/a**'), 'https://x.com/a');
+});
+
+test('firstUrl finds nothing without a link', () => {
+  assert.equal(firstUrl('/orcha pw-route'), undefined);
+  assert.equal(firstUrl('ftp://host/file'), undefined);
+  assert.equal(firstUrl(undefined), undefined);
+});
+
+test('recentTurns keeps the last task prompts and the last assistant text', () => {
+  const user = (content: string) => ({ type: 'user', message: { content } });
+  const said = (text: string) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  const text = lines(
+    user('one'),
+    said('first reply'),
+    user('two'),
+    user('<command-name>/clear</command-name>'),
+    user('three'),
+    { type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'subagent' }] } },
+    user('four'),
+    said('last reply'),
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } },
+  );
+  assert.deepEqual(recentTurns(text, 3), { prompts: ['two', 'three', 'four'], reply: 'last reply' });
+});
+
+test('transcriptView lists prompts, replies and one line per tool call, in order', () => {
+  const text = lines(
+    { type: 'user', message: { content: 'fix the bug' } },
+    {
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'thinking', thinking: 'hmm' },
+          { type: 'text', text: 'Looking.' },
+          { type: 'tool_use', name: 'Bash', input: { command: 'ls -la', description: 'List  files\nhere' } },
+        ],
+      },
+    },
+    { type: 'user', message: { content: [{ type: 'tool_result', content: 'out' }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/src/a.ts' } }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'TodoWrite', input: { todos: [] } }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Fixed.' }] } },
+  );
+  assert.deepEqual(transcriptView(text, false, 300), {
+    messages: [
+      { kind: 'user', text: 'fix the bug' },
+      { kind: 'assistant', text: 'Looking.' },
+      { kind: 'tool', text: 'Bash: List files here' },
+      { kind: 'tool', text: 'Read: /src/a.ts' },
+      { kind: 'tool', text: 'TodoWrite' },
+      { kind: 'assistant', text: 'Fixed.' },
+    ],
+    omitted: false,
+  });
+});
+
+test('transcriptView skips sidechains, meta entries, reminders and local commands', () => {
+  const text = lines(
+    { type: 'user', isMeta: true, message: { content: 'Caveat: local commands' } },
+    { type: 'user', message: { content: '<command-name>/clear</command-name>' } },
+    { type: 'user', message: { content: '<local-command-stdout>cleared</local-command-stdout>' } },
+    { type: 'user', message: { content: '<system-reminder>x</system-reminder>' } },
+    { type: 'user', message: { content: '<command-name>/orcha</command-name><command-args>pw-route</command-args>' } },
+    { type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'subagent' }] } },
+    { type: 'user', isSidechain: true, message: { content: 'subagent prompt' } },
+  );
+  assert.deepEqual(transcriptView(text, false, 300).messages, [{ kind: 'user', text: '/orcha pw-route' }]);
+});
+
+test('transcriptView keeps the newest messages and flags what was left out', () => {
+  const text = lines(...['one', 'two', 'three'].map((content) => ({ type: 'user', message: { content } })));
+  assert.deepEqual(transcriptView(text, false, 2), {
+    messages: [
+      { kind: 'user', text: 'two' },
+      { kind: 'user', text: 'three' },
+    ],
+    omitted: true,
+  });
+  assert.equal(transcriptView(text, false, 3).omitted, false);
+  assert.equal(transcriptView('tial line"}\n' + text, true, 3).omitted, true);
+});
+
+test('transcriptView clips long tool lines', () => {
+  const text = lines({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'x'.repeat(500) } }] } });
+  assert.equal(transcriptView(text, false, 300).messages[0].text.length, 161);
+});
+
+test('promptLinks collects every distinct link from task prompts, in order', () => {
+  const user = (content: unknown) => ({ type: 'user', message: { content } });
+  const text = lines(
+    user('see https://qargotms.slack.com/archives/C1/p2 and https://github.com/x/y/pull/1.'),
+    { type: 'user', message: { content: [{ type: 'tool_result', content: 'https://tool.example.com/a' }] } },
+    user('<system-reminder>https://reminder.example.com</system-reminder>'),
+    user('<local-command-stdout>https://local.example.com</local-command-stdout>'),
+    { type: 'user', isSidechain: true, message: { content: 'https://sidechain.example.com' } },
+    user('<command-name>/model</command-name>\n<command-args>https://model.example.com</command-args>'),
+    answer('https://assistant.example.com'),
+    user([{ type: 'text', text: 'again https://github.com/x/y/pull/1, then (https://www.notion.so/qargo/abc)' }]),
+    user('<command-name>/review-pr</command-name>\n<command-args>https://github.com/x/y/pull/2</command-args>'),
+  );
+  assert.deepEqual(promptLinks(text), [
+    'https://qargotms.slack.com/archives/C1/p2',
+    'https://github.com/x/y/pull/1',
+    'https://www.notion.so/qargo/abc',
+    'https://github.com/x/y/pull/2',
+  ]);
+});
+
+test('promptLinks stops at the cap and ignores bare schemes', () => {
+  const many = Array.from({ length: 30 }, (_, index) => `https://example.com/${index}`).join(' ');
+  const found = promptLinks(lines({ type: 'user', message: { content: `${many} https://.` } }));
+  assert.equal(found.length, 20);
+  assert.equal(found[0], 'https://example.com/0');
+  assert.equal(found[19], 'https://example.com/19');
+  assert.deepEqual(promptLinks(lines({ type: 'user', message: { content: 'just https://.' } })), []);
+});
+
+test('an assistant line counts as a conversation', () => {
+  assert.equal(hasConversation(lines({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } })), true);
+});
+
+test('meta and local-command lines alone are not a conversation', () => {
+  const text = lines(
+    { type: 'user', isMeta: true, message: { content: 'caveat' } },
+    { type: 'user', message: { content: '<local-command-stdout>ok</local-command-stdout>' } },
+  );
+  assert.equal(hasConversation(text), false);
+});
+
+test('an image-only user prompt counts as a conversation', () => {
+  const content = [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }];
+  assert.equal(hasConversation(lines({ type: 'user', message: { content } })), true);
+});
+
+test('a user prompt starting with < still counts as a conversation', () => {
+  assert.equal(hasConversation(lines({ type: 'user', message: { content: '<div>why is this broken</div>' } })), true);
 });

@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { claudeCommand } from '../claudeCommand';
+import { claudeCommand, resumeId } from '../claudeCommand';
 
 test('new session pins the session id', () => {
   assert.equal(claudeCommand('abc'), 'claude --session-id abc');
@@ -24,4 +24,9 @@ test('first prompt survives the shell unchanged, quotes and all', () => {
 
 test('a session name is passed quoted', () => {
   assert.equal(claudeCommand('abc', { name: "pw's route", prompt: '/orcha pw-route' }), `claude --session-id abc -n 'pw'\\''s route' '/orcha pw-route'`);
+});
+
+test('resume prefers the Claude session id over the row id', () => {
+  assert.equal(resumeId({ id: 'row', claudeSessionId: 'claude' }), 'claude');
+  assert.equal(resumeId({ id: 'row' }), 'row');
 });

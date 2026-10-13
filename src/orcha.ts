@@ -14,6 +14,7 @@ export interface OrchaItem {
   stage?: string;
   session?: string;
   updated?: string;
+  source?: string;
   current?: string;
   nextStep?: string;
   blockers: string[];
@@ -64,7 +65,7 @@ export function parseOrchaStatus(text: string): Omit<OrchaItem, 'folder' | 'slug
   const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
   const fields: Record<string, string> = {};
   for (const line of front.split('\n')) {
-    const match = /^(\w+):\s*(.*?)\s*(?:#.*)?$/.exec(line);
+    const match = /^(\w+):\s*(.*?)(?:\s+#.*)?\s*$/.exec(line);
     if (match) fields[match[1]] = match[2];
   }
   const current = section(text, 'Current status')
@@ -79,6 +80,7 @@ export function parseOrchaStatus(text: string): Omit<OrchaItem, 'folder' | 'slug
     stage: fields.stage,
     session: fields.session,
     updated: fields.updated,
+    source: fields.source,
     current,
     nextStep: nextStep && plain(nextStep),
     blockers: blockers.length === 1 && /^none\b/i.test(blockers[0]) ? [] : blockers,

@@ -153,6 +153,16 @@
         "command": "claudeSessions.nextNeedingYou",
         "title": "Jump to Next Session That Needs You",
         "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.previousSession",
+        "title": "Previous Session",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.nextSession",
+        "title": "Next Session",
+        "category": "Claude Sessions"
       }
     ],
     "configuration": {
@@ -370,6 +380,11 @@
       {
         "command": "claudeSessions.toggleList",
         "key": "ctrl+alt+b",
+        "when": "focusedView != 'claudeSessions.sessions'"
+      },
+      {
+        "command": "claudeSessions.status.windingDown",
+        "key": "cmd+w",
         "when": "focusedView == 'claudeSessions.sessions'"
       }
     ]

@@ -40,6 +40,18 @@ test('update keeps fields this version does not know about', () => {
   assert.equal(onDisk.futureField, 42);
 });
 
+test('a timed hold from before the paused status loads as paused', () => {
+  const dir = tempDir();
+  fs.writeFileSync(
+    path.join(dir, 's1.json'),
+    JSON.stringify({ version: 1, id: 's1', type: null, status: 'hold', cwd: '/w', createdAt: 'x', statusChangedAt: 'x', holdUntil: '2026-10-14T08:30:00Z' }),
+  );
+  const record = new SessionStore(dir).get('s1');
+  assert.equal(record?.status, 'paused');
+  assert.equal(record?.pausedUntil, '2026-10-14T08:30:00Z');
+  assert.equal('holdUntil' in record!, false);
+});
+
 test('clearing a field removes it from disk', () => {
   const dir = tempDir();
   const store = new SessionStore(dir);

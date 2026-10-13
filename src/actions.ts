@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { typeChange } from './autoType';
+import { resumeId } from './claudeCommand';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { removeLive } from './liveState';
 import { Tmux } from './tmux';
@@ -13,9 +14,10 @@ export class SessionActions {
     private readonly store: SessionStore,
     private readonly tmux: Tmux,
     private readonly displayName: (id: string) => string | undefined,
+    private readonly hasActivity: (id: string) => boolean,
   ) {}
 
-  async setStatus(id: string, status: SessionStatus, askReason = true): Promise<void> {
+  async setStatus(id: string, status: SessionStatus, askReason = true, pausedUntil?: string): Promise<void> {
     const record = this.store.get(id);
     if (!record) return;
     const now = new Date();
@@ -24,6 +26,7 @@ export class SessionActions {
       statusChangedAt: now.toISOString(),
       statusReason: undefined,
       windDownUntil: undefined,
+      pausedUntil: status === 'paused' ? pausedUntil : undefined,
     };
     if (status === 'waiting' && askReason) {
       const reason = await vscode.window.showInputBox({
@@ -66,7 +69,11 @@ export class SessionActions {
   async delete(id: string): Promise<void> {
     const record = this.store.get(id);
     if (!record) return;
-    if (record.status !== 'done' && !(await this.confirmDelete(id))) return;
+    if (record.status !== 'done' && this.hasActivity(id) && !(await this.confirmDelete(id))) return;
+    await this.remove(id);
+  }
+
+  async remove(id: string): Promise<void> {
     await this.tmux.kill(id);
     this.store.delete(id);
     removeLive(id);
@@ -82,7 +89,9 @@ export class SessionActions {
   }
 
   copyId(id: string): void {
-    vscode.env.clipboard.writeText(id);
+    const record = this.store.get(id);
+    if (!record) return;
+    vscode.env.clipboard.writeText(resumeId(record));
     vscode.window.setStatusBarMessage('Session ID copied', 2000);
   }
 }

@@ -23,6 +23,16 @@ export function readLive(sessionId: string, dir = LIVE_DIR): Live {
   }
 }
 
+export function claudeSessionChange(
+  record: { id: string; claudeSessionId?: string },
+  transcriptPath: string | undefined,
+): { claudeSessionId: string | undefined } | undefined {
+  if (!transcriptPath) return undefined;
+  const current = path.basename(transcriptPath, '.jsonl');
+  const claudeSessionId = current === record.id ? undefined : current;
+  return claudeSessionId === record.claudeSessionId ? undefined : { claudeSessionId };
+}
+
 export function removeLive(sessionId: string, dir = LIVE_DIR): void {
   fs.rmSync(path.join(dir, `${sessionId}.json`), { force: true });
 }

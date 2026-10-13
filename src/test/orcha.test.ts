@@ -18,6 +18,7 @@ slug: ${slug}
 session: ${slug}-session   # the Claude session name
 stage: implementing  # intake | design
 updated: ${updated}
+source: https://qargotms.slack.com/archives/C1/p2
 ---
 
 ## Current status
@@ -34,11 +35,21 @@ test('reads front matter without the trailing comments, and the first status lin
     stage: 'implementing',
     session: 'pw-route-session',
     updated: '2026-09-30',
+    source: 'https://qargotms.slack.com/archives/C1/p2',
     current: 'Doing the thing.',
     nextStep: 'Something.',
     blockers: [],
     prs: [],
   });
+});
+
+test('keeps a # anchor inside a front matter URL', () => {
+  const parsed = parseOrchaStatus(`---
+slug: pw
+source: https://github.com/x/y/pull/1#discussion_r9  # the thread
+---
+`);
+  assert.equal(parsed.source, 'https://github.com/x/y/pull/1#discussion_r9');
 });
 
 test('reads the next step, blockers and PRs, joining wrapped lines and skipping template comments', () => {

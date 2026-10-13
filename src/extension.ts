@@ -3,7 +3,7 @@ import { execFile } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { claudeCommand, LaunchOptions } from './claudeCommand';
+import { claudeCommand, LaunchOptions, resumeId } from './claudeCommand';
 import { findOrchaRoots, listOrchaItems } from './orcha';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { SessionsView } from './sessionsView';
@@ -67,7 +67,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const record = store.get(id);
     if (!record) return;
     try {
-      await tmux.start(id, record.cwd, claudeCommand(id, { resume: true }));
+      await tmux.start(id, record.cwd, claudeCommand(resumeId(record), { resume: true }));
     } catch (error) {
       vscode.window.showErrorMessage(`Could not resume the session: ${(error as Error).message}`);
     }
@@ -100,6 +100,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (Object.keys(extras).length) store.update(id, extras);
     await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
     await view.select(id);
+    return id;
   };
 
   const log = vscode.window.createOutputChannel('Claude Sessions', { log: true });
@@ -128,7 +129,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onSession('claudeSessions.stop', (id) => view.actions.stop(id)),
     onSession('claudeSessions.delete', (id) => view.actions.delete(id)),
     onSession('claudeSessions.pickType', (id) => view.pickType(id)),
-    ...statuses.map((status) => onSession(`claudeSessions.status.${status}`, (id) => view.actions.setStatus(id, status))),
+    ...statuses.map((status) => onSession(`claudeSessions.status.${status}`, (id) => view.setStatus(id, status))),
     ...types.map(([key, type]) => onSession(`claudeSessions.type.${key}`, (id) => view.actions.setType(id, type))),
   );
 
@@ -143,18 +144,28 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeSessions.newSessionInWorktree', () =>
       start(defaultFolder(), { worktree: true }),
     ),
-    vscode.commands.registerCommand('claudeSessions.newSessionWithPrompt', async () => {
-      const prompt = await vscode.window.showInputBox({ prompt: 'First prompt for Claude' });
-      if (prompt) await start(defaultFolder(), { prompt });
+    vscode.commands.registerCommand('claudeSessions.newSessionWithPrompt', async (args?: { prompt?: string; name?: string }) => {
+      const prompt = args?.prompt ?? (await vscode.window.showInputBox({ prompt: 'First prompt for Claude' }));
+      if (!prompt) return undefined;
+      const extras = args?.name ? { name: args.name, nameSetAt: new Date().toISOString() } : {};
+      return start(defaultFolder(), { prompt }, extras);
+    }),
+    vscode.commands.registerCommand('claudeSessions.open', async (args?: { sessionId?: string }) => {
+      if (!args?.sessionId || !store.get(args.sessionId)) return false;
+      await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
+      await view.select(args.sessionId);
+      return true;
     }),
     vscode.commands.registerCommand('claudeSessions.resumeExisting', () => resumeExisting()),
     vscode.commands.registerCommand('claudeSessions.newSessionForOrcha', () => sessionForOrcha()),
     vscode.commands.registerCommand('claudeSessions.nextNeedingYou', () => view.jumpToNextNeedingYou()),
     vscode.commands.registerCommand('claudeSessions.toggleList', () => view.toggleList()),
+    vscode.commands.registerCommand('claudeSessions.previousSession', () => view.cycleSession(-1)),
+    vscode.commands.registerCommand('claudeSessions.nextSession', () => view.cycleSession(1)),
   );
 
   const resumeExisting = async () => {
-    const known = new Set(store.all().map((record) => record.id));
+    const known = new Set(store.all().flatMap((record) => (record.claudeSessionId ? [record.id, record.claudeSessionId] : [record.id])));
     const items = recentTranscripts(50)
       .filter((transcript) => !known.has(transcript.id) && transcript.title && transcript.cwd)
       .slice(0, 40)
@@ -200,13 +211,6 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     if (!picked) return;
     const { slug, session, root } = picked.item;
-    const open = view.findOpenSession(slug, session);
-    if (open) {
-      if (!store.get(open)?.orchaSlug) view.actions.linkOrcha(open, slug);
-      await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
-      await view.select(open);
-      return;
-    }
     const name = session || slug;
     await start(path.resolve(root, '..', '..'), { name, prompt: `/orcha ${slug}` }, {
       type: 'issue',

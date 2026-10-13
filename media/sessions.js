@@ -5,6 +5,7 @@ const GROUPS = [
   { status: 'hold', label: 'On hold', collapsed: true },
   { status: 'waiting', label: 'Waiting' },
   { status: 'windingDown', label: 'Winding down' },
+  { status: 'paused', label: 'Paused', collapsed: true },
   { status: 'done', label: 'Done', collapsed: true },
 ];
 const TYPES = [
@@ -24,16 +25,23 @@ const ICONS = {
   notes: 'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3 M5.5 8.5h5 M5.5 11h3.5',
   hold: 'M6 4v8 M10 4v8',
   waiting: 'M3 3.5h10v7H7.5l-3 2.5v-2.5H3z M6 7h.01 M8 7h.01 M10 7h.01',
+  paused: 'M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11 M8 5v3l2 1.5',
   windingDown: 'M4.5 2.5h7 M4.5 13.5h7 M5 2.5c0 3 6 3 6 5.5s-6 2.5-6 5.5 M11 2.5c0 3-6 3-6 5.5',
   done: 'M3 8.5l3.2 3L13 4.5',
   active: 'M5 3.5l7 4.5-7 4.5z',
+};
+const SOURCE_ICONS = {
+  slack: 'M6.5 2.5l-1.5 11 M11 2.5l-1.5 11 M3 6h10.5 M2.5 10h10.5',
+  github: 'M5 5.5v5 M5 2.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3 M5 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3 M11 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3 M11 10.5V7a2 2 0 0 0-2-2H7.5 M9 3.5L7.5 5L9 6.5',
+  notion: 'M3.5 2.5h9v11h-9z M6 11V5l4 6V5',
+  link: 'M7 9a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.5.5 M9 7a2.5 2.5 0 0 0-3.5 0l-2 2a2.5 2.5 0 0 0 3.5 3.5l.5-.5',
 };
 const ANSI = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'];
 
 const saved = vscode.getState() || {};
 let filter = saved.filter ?? null;
 let query = saved.query ?? '';
-let collapsed = saved.collapsed ?? Object.fromEntries(GROUPS.map((g) => [g.status, Boolean(g.collapsed)]));
+let collapsed = { ...Object.fromEntries(GROUPS.map((g) => [g.status, Boolean(g.collapsed)])), ...saved.collapsed };
 let rows = [];
 let lastRowsJson = '';
 let notesFor = null;
@@ -48,7 +56,15 @@ let dragging = null;
 let linkRequest = 0;
 let hoveredLink = null;
 const linkCallbacks = new Map();
-const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT', 'KeyJ', 'KeyB']);
+const SHORTCUT_CODES = new Set(['KeyN', 'KeyH', 'KeyW', 'KeyD', 'KeyA', 'KeyT', 'KeyJ']);
+const CYCLE_KEYS = {
+  BracketLeft: -1,
+  BracketRight: 1,
+  '[': -1,
+  '{': -1,
+  ']': 1,
+  '}': 1,
+};
 const MAC_EDITING_KEYS = [
   { meta: true, key: 'Backspace', send: '\x15' },
   { alt: true, key: 'Backspace', send: '\x17' },
@@ -58,6 +74,7 @@ const MAC_EDITING_KEYS = [
   { alt: true, key: 'ArrowRight', send: '\x1bf' },
   { meta: true, key: 'Enter', send: '\x1b\r' },
   { shift: true, key: 'Enter', send: '\x1b\r' },
+  { ctrl: true, key: 'Enter', send: '\x1b[13;5u' },
 ];
 
 function macEditingSequence(event) {
@@ -67,17 +84,19 @@ function macEditingSequence(event) {
       Boolean(binding.meta) === event.metaKey &&
       Boolean(binding.alt) === event.altKey &&
       Boolean(binding.shift) === event.shiftKey &&
-      !event.ctrlKey,
+      Boolean(binding.ctrl) === event.ctrlKey,
   );
   return match?.send;
 }
+const URL_PATTERN = /https?:\/\/[^\s<>"'`|)\]]*[^\s<>"'`|)\].,;:!?*_]/g;
 // Claude breaks long words a column or two short of the right edge.
 const WRAP_EDGE_SLACK = 3;
-const FILE_PATTERN = /(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)+(?:[\w@+-][\w.@+-]*)?(?::\d+){0,2}|[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
+const FILE_PATTERN =/(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)+(?:[\w@+-][\w.@+-]*)?(?::\d+){0,2}|[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
 let notesTimer;
 let term;
 let fit;
 let fontKey = '';
+let terminalFont = { fontFamily: 'Menlo, monospace', fontSize: 12, lineHeight: 1 };
 
 const persist = () => vscode.setState({ filter, query, collapsed, notesCollapsed, orchaCollapsed, listWidth, listHidden });
 const post = (message) => vscode.postMessage(message);
@@ -130,6 +149,14 @@ function sendSize() {
   post({ type: 'resize', cols: term.cols, rows: term.rows });
 }
 
+function repaintTerminal() {
+  requestAnimationFrame(() => {
+    if (!term) return;
+    sendSize();
+    term.refresh(0, term.rows - 1);
+  });
+}
+
 function ensureTerminal(settings) {
   const key = JSON.stringify(settings);
   if (term) {
@@ -180,7 +207,10 @@ function ensureTerminal(settings) {
       }
       return false;
     }
-    const shortcut = event.key === 'F2' || (event.ctrlKey && event.altKey && SHORTCUT_CODES.has(event.code));
+    const shortcut =
+      event.key === 'F2' ||
+      (event.ctrlKey && event.altKey && SHORTCUT_CODES.has(event.code)) ||
+      cycleStep(event) !== 0;
     return !shortcut;
   });
   term.registerLinkProvider({ provideLinks: provideWebLinks });
@@ -211,8 +241,23 @@ function doneAgo(since) {
   return ago === 'just now' ? 'Done just now' : `Done ${ago} ago`;
 }
 
+function summaryTooltip(row) {
+  const ago = formatIdle(row.summaryAt);
+  return `${row.summary}\n${ago === 'just now' ? 'Summarised just now' : `Summarised ${ago} ago`}`;
+}
+
+function backAt(until) {
+  const ms = Date.parse(until) - Date.now();
+  if (ms < 24 * 3600_000) return `Back in ${formatRemaining(ms)}`;
+  const date = new Date(until);
+  const day = date.toLocaleDateString(undefined, { weekday: 'short' });
+  const time = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+  return ms < 6 * 24 * 3600_000 ? `Back ${day} ${time}` : `Back ${day} ${date.getDate()}/${date.getMonth() + 1} ${time}`;
+}
+
 function meta(row) {
-  if (row.status === 'done' && !row.running) return `${doneAgo(row.statusChangedAt)} · click to resume`;
+  if (row.status === 'done' && !row.running) return doneAgo(row.statusChangedAt);
+  if (row.status === 'paused' && row.pausedUntil) return row.running ? backAt(row.pausedUntil) : `${backAt(row.pausedUntil)} · dormant`;
   if (!row.running) return 'Dormant · click to resume';
   if (row.stale && row.activityAt) return `Idle ${formatIdle(row.activityAt)} · wind down?`;
   if (row.status === 'waiting') {
@@ -249,11 +294,15 @@ function hoverActions(row) {
     row.status === 'hold'
       ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
       : ['hold', 'Put on hold: park it for later', () => post({ type: 'setStatus', id: row.id, status: 'hold' })],
+    row.status === 'paused'
+      ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
+      : ['paused', 'Pause: back in Active at a set time', (button) => openPauseMenu(row, button)],
     row.status === 'waiting'
       ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
       : ['waiting', 'Waiting on someone or something', () => post({ type: 'setStatus', id: row.id, status: 'waiting' })],
-    ['windingDown', 'Wind down: closes after a few hours without activity', () => post({ type: 'setStatus', id: row.id, status: 'windingDown' })],
-    ['done', 'Mark done and stop Claude', () => post({ type: 'setStatus', id: row.id, status: 'done' })],
+    row.status === 'windingDown'
+      ? ['done', 'Mark done and stop Claude', () => post({ type: 'setStatus', id: row.id, status: 'done' })]
+      : ['windingDown', 'Wind down: closes after a few hours without activity', () => post({ type: 'setStatus', id: row.id, status: 'windingDown' })],
   ];
   for (const [icon, label, run] of buttons) {
     const button = el('button', 'icon-button');
@@ -262,7 +311,7 @@ function hoverActions(row) {
     button.appendChild(svgIcon(ICONS[icon]));
     button.addEventListener('click', (event) => {
       event.stopPropagation();
-      run();
+      run(button);
     });
     bar.appendChild(button);
   }
@@ -270,17 +319,88 @@ function hoverActions(row) {
 }
 
 function openTypeMenu(row, anchor) {
-  const menu = document.getElementById('type-menu');
   const options = [...TYPES, { key: null, label: 'No type', letter: '' }];
+  openMenu(anchor, options.map((option) => {
+    const item = el('button', `menu-item${row.type === option.key ? ' current' : ''}`);
+    item.appendChild(el('span', `badge ${option.key ?? 'none'}`, option.letter));
+    item.appendChild(el('span', 'menu-label', option.label));
+    return [item, () => post({ type: 'setType', id: row.id, value: option.key })];
+  }));
+}
+
+const PAUSE_OPTIONS = [
+  ['1h', '1 hour'],
+  ['1d', '1 day'],
+  ['1w', '1 week'],
+  ['monday', 'Until Monday 08:30'],
+];
+
+function openPauseMenu(row, anchor) {
+  openMenu(anchor, PAUSE_OPTIONS.map(([until, label]) => {
+    const item = el('button', 'menu-item');
+    item.appendChild(el('span', 'menu-label', label));
+    return [item, () => post({ type: 'pause', id: row.id, until })];
+  }));
+  const custom = el('button', 'menu-item');
+  custom.appendChild(el('span', 'menu-label', 'Custom time…'));
+  custom.addEventListener('click', (event) => {
+    event.stopPropagation();
+    showCustomPause(row);
+  });
+  document.getElementById('type-menu').appendChild(custom);
+}
+
+function pad(value) {
+  return String(value).padStart(2, '0');
+}
+
+function toLocalInputValue(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function showCustomPause(row) {
+  const now = new Date();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8, 30);
+  const input = el('input', 'menu-datetime');
+  input.type = 'datetime-local';
+  input.min = toLocalInputValue(new Date(now.getTime() + 60000));
+  input.value = toLocalInputValue(tomorrow);
+  const confirm = () => {
+    const at = new Date(input.value).getTime();
+    if (!input.value || !(at > Date.now())) {
+      input.classList.add('invalid');
+      input.title = 'Pick a time in the future';
+      input.focus();
+      return;
+    }
+    closeTypeMenu();
+    post({ type: 'pause', id: row.id, at: new Date(at).toISOString() });
+  };
+  input.addEventListener('input', () => {
+    input.classList.remove('invalid');
+    input.title = '';
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    confirm();
+  });
+  const button = el('button', 'menu-confirm', 'Pause');
+  button.addEventListener('click', confirm);
+  const panel = el('div', 'menu-custom');
+  panel.append(input, button);
+  document.getElementById('type-menu').replaceChildren(panel);
+  input.focus();
+}
+
+function openMenu(anchor, entries) {
+  const menu = document.getElementById('type-menu');
   menu.replaceChildren(
-    ...options.map((option) => {
-      const item = el('button', `menu-item${row.type === option.key ? ' current' : ''}`);
-      item.appendChild(el('span', `badge ${option.key ?? 'none'}`, option.letter));
-      item.appendChild(el('span', 'menu-label', option.label));
+    ...entries.map(([item, choose]) => {
       item.addEventListener('click', (event) => {
         event.stopPropagation();
         closeTypeMenu();
-        post({ type: 'setType', id: row.id, value: option.key });
+        choose();
       });
       return item;
     }),
@@ -323,6 +443,13 @@ function syncNotes(forceFocus = false) {
   panel.hidden = false;
   panel.classList.toggle('collapsed', notesCollapsed);
   document.getElementById('notes-title').textContent = `Notes · ${selected.name}`;
+  const source = document.getElementById('notes-source');
+  source.hidden = !selected.links.length;
+  if (selected.links.length) fillSourceLink(source, selected);
+  const summary = document.getElementById('notes-summary');
+  summary.hidden = !selected.summary;
+  summary.textContent = selected.summary ?? '';
+  summary.title = selected.summary ? summaryTooltip(selected) : '';
   if (notesFor !== selected.id) {
     if (notesFor) flushNotes();
     notesFor = selected.id;
@@ -332,6 +459,149 @@ function syncNotes(forceFocus = false) {
     focusNotesFor = null;
     if (!notesCollapsed) text.focus();
   }
+}
+
+let placeholderKey = null;
+let terminalShown = false;
+let transcript = null;
+let transcriptShown = null;
+
+function doneCard(selected, compact) {
+  const card = el('div', `done-card${compact ? ' compact' : ''}`);
+  const head = el('div', 'done-head');
+  head.appendChild(el('span', 'done-name', shownName(selected.name, selected.type)));
+  head.appendChild(el('span', 'done-ago', doneAgo(selected.statusChangedAt)));
+  const resume = el('button', 'done-resume', 'Resume');
+  resume.addEventListener('click', () => post({ type: 'resume', id: selected.id }));
+  if (compact) head.appendChild(resume);
+  card.appendChild(head);
+  if (selected.summary) card.appendChild(el('div', 'done-summary', selected.summary));
+  if (!compact) card.appendChild(resume);
+  return card;
+}
+
+function linkNode(text, open) {
+  const link = el('span', 'log-link', text);
+  link.addEventListener('click', open);
+  return link;
+}
+
+function linkify(text, files) {
+  const matches = [...text.matchAll(URL_PATTERN)].map((match) => ({ index: match.index, text: match[0], url: true }));
+  for (const match of text.matchAll(FILE_PATTERN)) {
+    const overlaps = matches.some((other) => match.index < other.index + other.text.length && other.index < match.index + match[0].length);
+    if (files.has(match[0]) && !overlaps) matches.push({ index: match.index, text: match[0], url: false });
+  }
+  matches.sort((a, b) => a.index - b.index);
+  const nodes = [];
+  let at = 0;
+  for (const match of matches) {
+    if (match.index > at) nodes.push(document.createTextNode(text.slice(at, match.index)));
+    nodes.push(linkNode(match.text, () => post(match.url ? { type: 'openLink', url: match.text } : { type: 'openFile', text: match.text })));
+    at = match.index + match.text.length;
+  }
+  if (at < text.length) nodes.push(document.createTextNode(text.slice(at)));
+  return nodes;
+}
+
+function fileCandidates(text) {
+  return [...text.matchAll(FILE_PATTERN)].map((match) => match[0]).filter((candidate) => candidate.includes('/') || candidate.includes(':'));
+}
+
+function fillLog(log, files) {
+  const lines = [];
+  if (transcript.omitted) lines.push(el('div', 'log-omitted', 'Earlier messages omitted'));
+  for (const message of transcript.messages) {
+    const line = el('div', `log-${message.kind}`);
+    line.appendChild(el('span', 'log-mark', message.kind === 'user' ? '>' : '⏺'));
+    const body = el('span', 'log-text');
+    body.append(...linkify(message.text, files));
+    line.appendChild(body);
+    lines.push(line);
+  }
+  log.replaceChildren(...lines);
+}
+
+function showTranscript(log, id) {
+  const fresh = log.dataset.id !== id;
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 8;
+  const scrollTop = log.scrollTop;
+  log.dataset.id = id;
+  fillLog(log, new Set());
+  log.scrollTop = fresh || atBottom ? log.scrollHeight : scrollTop;
+  const candidates = [...new Set(transcript.messages.flatMap((message) => fileCandidates(message.text)))];
+  if (!candidates.length) return;
+  const shown = transcript;
+  const requestId = ++linkRequest;
+  linkCallbacks.set(requestId, (valid) => {
+    if (transcript !== shown || !log.isConnected) return;
+    const keep = log.scrollTop;
+    fillLog(log, new Set(valid));
+    log.scrollTop = keep;
+  });
+  post({ type: 'checkLinks', requestId, candidates });
+}
+
+function syncPlaceholder() {
+  const selected = rows.find((row) => row.selected);
+  const placeholder = document.getElementById('placeholder');
+  const attached = Boolean(selected?.running);
+  placeholder.hidden = attached;
+  document.getElementById('terminal').classList.toggle('hidden', !attached);
+  if (attached && !terminalShown) repaintTerminal();
+  terminalShown = attached;
+  if (attached) {
+    placeholderKey = null;
+    placeholder.replaceChildren();
+    return;
+  }
+  const reading = selected?.status === 'done' && transcript?.id === selected.id && transcript.messages.length > 0;
+  const key = JSON.stringify([selected?.id, selected && shownName(selected.name, selected.type), selected?.status, selected?.summary, selected?.statusChangedAt && doneAgo(selected.statusChangedAt), reading]);
+  placeholder.classList.toggle('reading', reading);
+  if (key !== placeholderKey) {
+    placeholderKey = key;
+    if (selected?.status !== 'done') {
+      placeholder.replaceChildren('Pick a session, or start a new one.');
+      return;
+    }
+    if (!reading) {
+      placeholder.replaceChildren(doneCard(selected, false));
+      return;
+    }
+    const card = doneCard(selected, true);
+    const kept = placeholder.querySelector('.log');
+    if (kept) placeholder.querySelector('.done-card').replaceWith(card);
+    else {
+      placeholder.replaceChildren(card, el('div', 'log'));
+      transcriptShown = null;
+    }
+  }
+  if (!reading || transcriptShown === transcript) return;
+  transcriptShown = transcript;
+  const log = placeholder.querySelector('.log');
+  Object.assign(log.style, { fontFamily: terminalFont.fontFamily, fontSize: `${terminalFont.fontSize}px`, lineHeight: String(Math.max(1.35, terminalFont.lineHeight)) });
+  showTranscript(log, selected.id);
+}
+
+function fillSourceLink(button, row) {
+  const more = row.links.length - 1;
+  const icon = svgIcon(SOURCE_ICONS[row.linkKind] ?? SOURCE_ICONS.link, 12);
+  button.replaceChildren(...(more ? [icon, el('span', 'source-count', `+${more}`)] : [icon]));
+  button.classList.toggle('multi', more > 0);
+  button.title = row.links.join('\n');
+  button.setAttribute('aria-label', more ? `Open one of ${row.links.length} links` : `Open ${row.links[0]}`);
+}
+
+function sourceLink(row) {
+  const button = el('button', 'source-link');
+  fillSourceLink(button, row);
+  button.addEventListener('mousedown', (event) => event.preventDefault());
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    post({ type: 'openLinks', id: row.id });
+  });
+  button.addEventListener('dblclick', (event) => event.stopPropagation());
+  return button;
 }
 
 function orchaField(label, value, className) {
@@ -527,8 +797,8 @@ function dropTarget(event, row) {
   return { after, beforeId: after ? rows[index + 1]?.id ?? null : row.id };
 }
 
-function reordersWithinDone(status) {
-  return status === 'done' && rows.find((candidate) => candidate.id === dragging)?.status === 'done';
+function refusesDrop(status) {
+  return status === 'paused' || (status === 'done' && rows.find((candidate) => candidate.id === dragging)?.status === 'done');
 }
 
 function makeDraggable(node, row) {
@@ -545,14 +815,14 @@ function makeDraggable(node, row) {
     render();
   });
   node.addEventListener('dragover', (event) => {
-    if (!dragging || dragging === row.id || reordersWithinDone(row.status)) return;
+    if (!dragging || dragging === row.id || refusesDrop(row.status)) return;
     event.preventDefault();
     clearDropMarks();
     if (row.status === 'done') document.querySelector('.group[data-status="done"]')?.classList.add('drop-into');
     else node.classList.add(dropTarget(event, row).after ? 'drop-after' : 'drop-before');
   });
   node.addEventListener('drop', (event) => {
-    if (!dragging || dragging === row.id || reordersWithinDone(row.status)) return;
+    if (!dragging || dragging === row.id || refusesDrop(row.status)) return;
     event.preventDefault();
     const { beforeId } = dropTarget(event, row);
     post({ type: 'move', id: dragging, beforeId: beforeId === dragging ? null : beforeId, status: row.status });
@@ -561,13 +831,13 @@ function makeDraggable(node, row) {
 
 function makeGroupDropTarget(header, group, members) {
   header.addEventListener('dragover', (event) => {
-    if (!dragging || reordersWithinDone(group.status)) return;
+    if (!dragging || refusesDrop(group.status)) return;
     event.preventDefault();
     clearDropMarks();
     header.classList.add('drop-into');
   });
   header.addEventListener('drop', (event) => {
-    if (!dragging || reordersWithinDone(group.status)) return;
+    if (!dragging || refusesDrop(group.status)) return;
     event.preventDefault();
     const first = members.find((member) => member.id !== dragging);
     post({ type: 'move', id: dragging, beforeId: first?.id ?? null, status: group.status });
@@ -579,6 +849,7 @@ function renderRow(row) {
   node.setAttribute('role', 'button');
   node.tabIndex = 0;
   node.dataset.vscodeContext = JSON.stringify({ webviewSection: 'session', sessionId: row.id, preventDefaultContextMenuItems: true });
+  if (row.summary) node.title = summaryTooltip(row);
   node.appendChild(el('i', `dot ${dotClass(row)}`));
 
   const letter = TYPES.find((type) => type.key === row.type)?.letter ?? '';
@@ -592,7 +863,8 @@ function renderRow(row) {
   node.appendChild(badge);
 
   const text = el('div', 'text');
-  const name = el('span', `name${row.named ? '' : ' unnamed'}`, shownName(row.name, row.type));
+  const name = el('span', `name${row.named ? '' : ' unnamed'}`);
+  name.appendChild(el('span', 'name-text', shownName(row.name, row.type)));
   if (row.notes) {
     const mark = svgIcon(ICONS.notes, 11, 'note-mark');
     mark.setAttribute('aria-label', 'Has notes');
@@ -601,7 +873,8 @@ function renderRow(row) {
     mark.prepend(tip);
     name.appendChild(mark);
   }
-  name.title = 'Double-click to rename';
+  if (row.links.length) name.appendChild(sourceLink(row));
+  name.title = row.summary ? `${summaryTooltip(row)}\nDouble-click to rename` : 'Double-click to rename';
   name.addEventListener('dblclick', (event) => {
     event.stopPropagation();
     startRename(row.id);
@@ -632,17 +905,80 @@ function renderRow(row) {
   return node;
 }
 
+function shownGroups() {
+  const searching = query.trim() !== '';
+  const visible = rows.filter((row) => (filter === null || row.type === filter) && matchesQuery(row, query));
+  return GROUPS.flatMap((group) => {
+    const members = visible.filter((row) => row.status === group.status);
+    if (group.status === 'done') members.sort((a, b) => b.statusChangedAt.localeCompare(a.statusChangedAt));
+    if (group.status === 'paused') members.sort((a, b) => (a.pausedUntil ?? '').localeCompare(b.pausedUntil ?? ''));
+    if (!members.length && searching) return [];
+    return [{ group, members, folded: collapsed[group.status] && !searching }];
+  });
+}
+
+function cycleStep(event) {
+  if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return 0;
+  return CYCLE_KEYS[event.code] ?? CYCLE_KEYS[event.key] ?? 0;
+}
+
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (event.ctrlKey && event.altKey && !event.metaKey && event.code === 'KeyB') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTypeMenu();
+      setListHidden(!listHidden);
+      return;
+    }
+    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === 'KeyW') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTypeMenu();
+      const selected = rows.find((row) => row.selected);
+      if (selected && selected.status !== 'done' && selected.status !== 'windingDown') {
+        flushNotes();
+        post({ type: 'setStatus', id: selected.id, status: 'windingDown' });
+      }
+      return;
+    }
+    const step = cycleStep(event);
+    if (!step) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeTypeMenu();
+    cycleSession(step);
+  },
+  true,
+);
+
+function openSessionIds() {
+  return shownGroups()
+    .filter(({ group, folded }) => group.status !== 'done' && group.status !== 'paused' && !folded)
+    .flatMap(({ members }) => members.map((row) => row.id));
+}
+
+function advanceFrom(id) {
+  const ids = openSessionIds();
+  const index = ids.indexOf(id);
+  const next = index === -1 ? undefined : ids[index + 1] ?? ids[index - 1];
+  if (next) post({ type: 'select', id: next });
+}
+
+function cycleSession(step) {
+  const ids = openSessionIds();
+  if (!ids.length) return;
+  const index = ids.indexOf(rows.find((row) => row.selected)?.id);
+  const next = index === -1 ? (step > 0 ? 0 : ids.length - 1) : (index + step + ids.length) % ids.length;
+  if (next !== index) post({ type: 'select', id: ids[next] });
+}
+
 function render() {
   if (renaming || dragging) return;
   renderChips();
-  const searching = query.trim() !== '';
-  const visible = rows.filter((row) => (filter === null || row.type === filter) && matchesQuery(row, query));
   const children = [];
-  for (const group of GROUPS) {
-    const members = visible.filter((row) => row.status === group.status);
-    if (group.status === 'done') members.sort((a, b) => b.statusChangedAt.localeCompare(a.statusChangedAt));
-    if (!members.length && searching) continue;
-    const folded = collapsed[group.status] && !searching;
+  for (const { group, members, folded } of shownGroups()) {
     const header = el('button', `group${folded ? ' collapsed' : ''}`);
     header.dataset.status = group.status;
     header.appendChild(svgIcon('M4 6l4 4 4-4', 10, 'chev'));
@@ -661,9 +997,7 @@ function render() {
   else if (!rows.length) children.push(el('div', 'empty', 'No sessions yet. Start one above.'));
   document.getElementById('groups').replaceChildren(...children);
 
-  const hasSelection = rows.some((row) => row.selected && row.running);
-  document.getElementById('placeholder').hidden = hasSelection;
-  document.getElementById('terminal').classList.toggle('hidden', !hasSelection);
+  syncPlaceholder();
   syncOrcha();
   syncNotes();
 }
@@ -673,6 +1007,7 @@ window.addEventListener('message', (event) => {
   switch (message.type) {
     case 'state': {
       ensureTerminal(message.terminal);
+      terminalFont = message.terminal;
       const json = JSON.stringify([message.rows, message.orcha]);
       if (json === lastRowsJson) break;
       lastRowsJson = json;
@@ -685,17 +1020,30 @@ window.addEventListener('message', (event) => {
     case 'output':
       term?.write(message.data);
       break;
-    case 'reset':
-      term?.reset();
+    case 'transcript':
+      transcript = message;
+      if (message.id === rows.find((row) => row.selected)?.id) syncPlaceholder();
       break;
-    case 'toggleList':
-      setListHidden(!listHidden);
+    case 'reset':
+      term?.write('\x1bc');
       break;
     case 'focusTerminal':
       term?.focus();
       break;
+    case 'repaint':
+      repaintTerminal();
+      break;
     case 'openNotes':
       openNotes(message.id);
+      break;
+    case 'cycleSession':
+      cycleSession(message.step);
+      break;
+    case 'toggleList':
+      setListHidden(!listHidden);
+      break;
+    case 'advanceFrom':
+      advanceFrom(message.id);
       break;
     case 'linkResults':
       linkCallbacks.get(message.requestId)?.(message.valid);
@@ -784,6 +1132,10 @@ document.getElementById('orcha-toggle').addEventListener('click', () => {
   syncOrcha();
   term?.focus();
 });
+document.getElementById('notes-source').addEventListener('click', () => {
+  const selected = rows.find((row) => row.selected);
+  if (selected?.links.length) post({ type: 'openLinks', id: selected.id });
+});
 document.getElementById('notes-text').addEventListener('input', () => {
   clearTimeout(notesTimer);
   notesTimer = setTimeout(flushNotes, 500);
@@ -797,7 +1149,7 @@ document.addEventListener('keydown', (event) => {
   closeTypeMenu();
 });
 setInterval(() => {
-  if (rows.some((row) => ['windingDown', 'waiting', 'done'].includes(row.status))) render();
+  if (rows.some((row) => ['windingDown', 'waiting', 'done', 'paused'].includes(row.status))) render();
 }, 60000);
 
 render();

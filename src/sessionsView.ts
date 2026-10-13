@@ -5,11 +5,15 @@ import * as vscode from 'vscode';
 import { SessionActions } from './actions';
 import { AttentionInput, isStale, needsAttention, nextNeedingAttention, waitingDue } from './attention';
 import { resolveFileRef } from './fileLinks';
-import { effectiveState, interruptsTurn, windDownAction } from './lifecycle';
-import { Live, readLive } from './liveState';
+import { isWebUrl, linkKind, linkLabel, linksOf, mergeLinks } from './links';
+import { effectiveState, pauseDue, interruptsTurn, PauseChoice, pauseUntil, windDownAction } from './lifecycle';
+import { claudeSessionChange, Live, readLive } from './liveState';
+import { claudeCommand, resumeId } from './claudeCommand';
 import { autoName, autoNameChange, newestTitle, pickDisplayName } from './naming';
 import { typeChange, wantsInferredType } from './autoType';
-import { buildNamingPrompt, createdSinceNaming, NamingReply, parseNamingReply, recentManualNames, runNamer } from './claudeNamer';
+import { buildNamingPrompt, createdSinceNaming, NamingReply, parseNamingReply, recentManualNames } from './claudeNamer';
+import { runHaiku } from './haiku';
+import { buildSummaryPrompt, parseSummaryReply, settledSinceLastPoll, SUMMARY_PROMPTS, summaryDecision } from './summarizer';
 import {
   collectOrchaMentions,
   emptyOrchaMentions,
@@ -27,12 +31,16 @@ import {
   findTranscript,
   firstExchange,
   firstTaskPrompt,
+  hasConversation,
+  firstUrl,
   lastCustomTitle,
+  promptLinks,
   readLinesFrom,
   readRange,
+  recentTurns,
   titleSources,
+  transcriptView,
 } from './transcripts';
-import { claudeCommand } from './claudeCommand';
 import { PtyBridge } from './ptyBridge';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux } from './tmux';
@@ -42,10 +50,13 @@ type ViewMessage =
   | { type: 'newSession' }
   | { type: 'newSessionMenu' }
   | { type: 'select'; id: string }
+  | { type: 'resume'; id: string }
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number }
   | { type: 'openLink'; url: string }
+  | { type: 'openLinks'; id: string }
   | { type: 'setStatus'; id: string; status: SessionStatus }
+  | { type: 'pause'; id: string; until?: PauseChoice; at?: string }
   | { type: 'setType'; id: string; value: SessionType | null }
   | { type: 'saveNotes'; id: string; notes: string }
   | { type: 'rename'; id: string; name: string }
@@ -106,9 +117,16 @@ function itemStamps(root: string): string {
 const POLL_MS = 2000;
 const EMPTY_ROOTS_TTL_MS = 30_000;
 const LABEL_HEAD_BYTES = 128 * 1024;
+const REACTIVATED_BY_INPUT = new Set<SessionStatus>(['done', 'waiting', 'hold', 'windingDown', 'paused']);
 const LABEL_TAIL_BYTES = 256 * 1024;
 const DORMANT_LABELS_PER_POLL = 5;
+const LINKS_HEAD_BYTES = 3 * 1024 * 1024;
+const LINKS_TAIL_BYTES = 1024 * 1024;
 const NAMING_MAX_BYTES = 4 * 1024 * 1024;
+const SUMMARY_TAIL_BYTES = 512 * 1024;
+const MAX_SUMMARIES = 2;
+const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
+const TRANSCRIPT_MESSAGES = 300;
 
 export class SessionsView implements vscode.WebviewViewProvider {
   static readonly id = 'claudeSessions.sessions';
@@ -118,14 +136,21 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private live = new Map<string, Live>();
   private frozenLive = new Set<string>();
   private running = new Set<string>();
+  private readonly opening = new Set<string>();
   private readonly transcriptOffsets = new Map<string, number>();
   private readonly renamedInClaude = new Map<string, Live>();
   private readonly interruptedAt = new Map<string, string>();
   private readonly labelled = new Set<string>();
+  private readonly linkedFiles = new Map<string, string | undefined>();
+  private backfillingLinks = false;
   private readonly claudeNamed = new Set<string>();
   private readonly namingSizes = new Map<string, number>();
   private naming = false;
   private readonly namingAbort = new AbortController();
+  private readonly summaryDue = new Set<string>();
+  private readonly summarizing = new Set<string>();
+  private readonly summaryAttempts = new Map<string, string>();
+  private shownTranscript?: { id: string; file?: string; size?: number };
   private refreshQueued?: NodeJS.Timeout;
   private readonly pendingRenames = new Map<string, string>();
   private selected?: string;
@@ -147,7 +172,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     private readonly orchaRoots: () => Promise<string[]>,
     private readonly claudeNamingSince: string,
   ) {
-    this.actions = new SessionActions(store, tmux, (id) => this.displayName(id));
+    this.actions = new SessionActions(store, tmux, (id) => this.displayName(id), (id) => this.hasActivity(id));
     this.bridge = new PtyBridge(
       tmux,
       (data) => this.view?.webview.postMessage({ type: 'output', data }),
@@ -184,16 +209,34 @@ export class SessionsView implements vscode.WebviewViewProvider {
   async select(id: string): Promise<void> {
     this.selected = id;
     this.store.update(id, { seenAt: new Date().toISOString() });
+    this.summaryDue.add(id);
     await this.refresh();
-    if (!this.running.has(id)) {
-      await this.resume(id);
-      await this.refresh();
+    if (this.running.has(id) || this.store.get(id)?.status !== 'done') {
+      await this.open(id);
+      return;
     }
-    if (this.running.has(id) && this.bridge.attached !== id) {
+    if (this.bridge.attached) {
+      this.bridge.detach();
       this.view?.webview.postMessage({ type: 'reset' });
-      this.bridge.attach(id);
     }
-    this.view?.webview.postMessage({ type: 'focusTerminal' });
+  }
+
+  private async open(id: string): Promise<void> {
+    if (this.opening.has(id)) return;
+    this.opening.add(id);
+    try {
+      if (!this.running.has(id)) {
+        await this.resume(id);
+        await this.refresh();
+      }
+      if (this.running.has(id) && this.bridge.attached !== id) {
+        this.view?.webview.postMessage({ type: 'reset' });
+        this.bridge.attach(id);
+      }
+      this.view?.webview.postMessage({ type: 'focusTerminal' });
+    } finally {
+      this.opening.delete(id);
+    }
   }
 
   async reloadClaude(id: string): Promise<void> {
@@ -212,7 +255,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       );
       if (choice !== 'Reload') return;
     }
-    await this.tmux.respawn(id, record.cwd, claudeCommand(id, { resume: true }));
+    await this.tmux.respawn(id, record.cwd, claudeCommand(resumeId(record), { resume: true }));
     if (this.selected === id) this.view?.webview.postMessage({ type: 'focusTerminal' });
   }
 
@@ -230,14 +273,36 @@ export class SessionsView implements vscode.WebviewViewProvider {
         return [record.id, kept ?? readLive(record.id)];
       }),
     );
+    this.trackClaudeSessions();
     this.watchTranscripts();
     this.autoLabel();
+    this.backfillLinks().catch(() => undefined);
     this.nameWithClaude();
+    this.summarize(previous);
     this.markSelectedSeen();
     await this.applyLifecycle(previous);
     this.flushRenames();
     await this.refreshOrcha();
+    this.syncTranscript();
     this.render();
+  }
+
+  private syncTranscript(): void {
+    const record = this.selected ? this.store.get(this.selected) : undefined;
+    if (!this.view || !record || !isSettled(record, this.running.has(record.id))) {
+      this.shownTranscript = undefined;
+      return;
+    }
+    const shown = this.shownTranscript?.id === record.id && this.shownTranscript.file ? this.shownTranscript : undefined;
+    const file = shown ? shown.file : this.live.get(record.id)?.transcriptPath ?? findTranscript(resumeId(record));
+    const size = file ? sizeOf(file) : undefined;
+    if (shown && shown.size === size) return;
+    this.shownTranscript = { id: record.id, file, size };
+    const view =
+      file && size
+        ? transcriptView(readRange(file, Math.max(0, size - TRANSCRIPT_TAIL_BYTES), size), size > TRANSCRIPT_TAIL_BYTES, TRANSCRIPT_MESSAGES)
+        : { messages: [], omitted: false };
+    this.view.webview.postMessage({ type: 'transcript', id: record.id, ...view });
   }
 
   private async refreshOrcha(): Promise<void> {
@@ -256,6 +321,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         }
       });
     }
+    this.linksFromOrcha();
     const record = this.selected ? this.store.get(this.selected) : undefined;
     if (record) this.scanForOrcha(record.id);
     const match = record && linkedOrchaItem(this.orchaItems, record.orchaSlug, this.displayName(record.id));
@@ -351,14 +417,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
     }));
   }
 
-  findOpenSession(slug: string, sessionName: string | undefined): string | undefined {
-    const open = this.store.all().filter((record) => record.status !== 'done');
-    return (
-      open.find((record) => record.orchaSlug === slug)?.id ??
-      (sessionName ? open.find((record) => this.displayName(record.id) === sessionName)?.id : undefined)
-    );
-  }
-
   async jumpToNextNeedingYou(): Promise<void> {
     const next = nextNeedingAttention(this.attentionInputs(), this.selected);
     if (!next) {
@@ -369,8 +427,49 @@ export class SessionsView implements vscode.WebviewViewProvider {
     await this.select(next);
   }
 
+  async setStatus(id: string, requested: SessionStatus): Promise<void> {
+    const current = this.store.get(id)?.status;
+    const status = requested === 'done' && current !== 'windingDown' ? 'windingDown' : requested;
+    if (status === current) return;
+    const leaving = status === 'done' || status === 'windingDown';
+    if (leaving && id === this.selected) this.view?.webview.postMessage({ type: 'advanceFrom', id });
+    if (leaving && !this.hasActivity(id)) await this.actions.remove(id);
+    else await this.actions.setStatus(id, status);
+  }
+
+  private async pause(id: string, until?: PauseChoice, at?: string): Promise<void> {
+    const now = new Date();
+    const resumeAt = at === undefined ? until && pauseUntil(until, now) : new Date(Date.parse(at));
+    if (!resumeAt || !(resumeAt.getTime() > now.getTime())) return;
+    await this.actions.setStatus(id, 'paused', false, resumeAt.toISOString());
+  }
+
+  private hasActivity(id: string): boolean {
+    const record = this.store.get(id);
+    // A switched Claude session (/clear, resume) means an earlier conversation exists.
+    if (record?.claudeSessionId) return true;
+    if (!record) return false;
+    if (record.notes || (record.nameSetAt && !record.nameAuto)) return true;
+    if (this.stateOf(id) === 'working') return true;
+    const file = this.live.get(id)?.transcriptPath ?? findTranscript(resumeId(record));
+    const size = file ? sizeOf(file) : undefined;
+    if (!file || size === undefined) return false;
+    return size > LABEL_HEAD_BYTES || hasConversation(readRange(file, 0, size));
+  }
+
+  private reactivateOnSubmit(data: string): void {
+    const id = this.bridge.attached;
+    const status = id && this.store.get(id)?.status;
+    if (!id || data !== '\r' || !status || !REACTIVATED_BY_INPUT.has(status)) return;
+    this.actions.setStatus(id, 'active', false);
+  }
+
   toggleList(): void {
     this.view?.webview.postMessage({ type: 'toggleList' });
+  }
+
+  cycleSession(step: number): void {
+    this.view?.webview.postMessage({ type: 'cycleSession', step });
   }
 
   private scheduleRefresh(): void {
@@ -387,6 +486,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
     return effectiveState(live?.state, live?.updatedAt, this.interruptedAt.get(id));
   }
 
+  private trackClaudeSessions(): void {
+    for (const record of this.store.all()) {
+      const change = claudeSessionChange(record, this.live.get(record.id)?.transcriptPath);
+      if (change) this.store.update(record.id, change);
+    }
+  }
+
   private watchTranscripts(): void {
     for (const id of this.running) {
       const file = this.live.get(id)?.transcriptPath;
@@ -397,10 +503,18 @@ export class SessionsView implements vscode.WebviewViewProvider {
       } catch {
         continue;
       }
-      const offset = this.transcriptOffsets.get(id);
-      this.transcriptOffsets.set(id, size);
-      if (offset === undefined || size <= offset) continue;
-      const chunk = readRange(file, offset, size);
+      const offsetKey = `${id}\0${file}`;
+      const offset = this.transcriptOffsets.get(offsetKey);
+      if (offset === undefined || size < offset) {
+        this.transcriptOffsets.set(offsetKey, size);
+        continue;
+      }
+      if (size === offset) continue;
+      const raw = readRange(file, offset, size);
+      const complete = raw.lastIndexOf('\n') + 1;
+      if (!complete) continue;
+      const chunk = raw.slice(0, complete);
+      this.transcriptOffsets.set(offsetKey, offset + Buffer.byteLength(chunk));
       const now = new Date().toISOString();
       const title = lastCustomTitle(chunk);
       if (title) {
@@ -410,6 +524,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       }
       if (containsInterrupt(chunk)) this.interruptedAt.set(id, now);
       if (this.labelled.has(id)) this.applyLabels(id, chunk, chunk);
+      if (this.linkedFiles.get(id) === file) this.addLinks(id, promptLinks(chunk));
     }
   }
 
@@ -418,12 +533,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
     for (const record of this.store.all()) {
       if (this.labelled.has(record.id)) continue;
       const running = this.running.has(record.id);
-      if (!wantsLabels(record) || (record.name && isSettled(record, running) && isTyped(record))) {
+      const labels = wantsLabels(record) && !(record.name && isSettled(record, running) && isTyped(record));
+      if (!labels) {
         this.labelled.add(record.id);
         continue;
       }
       if (!running && dormantBudget-- <= 0) continue;
-      const file = this.live.get(record.id)?.transcriptPath ?? (running ? undefined : findTranscript(record.id));
+      const file = this.live.get(record.id)?.transcriptPath ?? (running ? undefined : findTranscript(resumeId(record)));
       const size = file ? sizeOf(file) : undefined;
       if (file && size !== undefined) {
         const head = record.type === null ? readRange(file, 0, Math.min(size, LABEL_HEAD_BYTES)) : '';
@@ -443,6 +559,51 @@ export class SessionsView implements vscode.WebviewViewProvider {
       ...typeChange(record, record.type === null ? firstTaskPrompt(head) : undefined),
     };
     if (Object.keys(changes).length) this.store.update(id, changes);
+  }
+
+  private async backfillLinks(): Promise<void> {
+    if (this.backfillingLinks) return;
+    this.backfillingLinks = true;
+    try {
+      for (const record of this.store.all()) {
+        const running = this.running.has(record.id);
+        if (!running && this.linkedFiles.has(record.id)) continue;
+        const file = this.live.get(record.id)?.transcriptPath ?? (running ? undefined : findTranscript(resumeId(record)));
+        if (running && (!file || this.linkedFiles.get(record.id) === file)) continue;
+        this.linkedFiles.set(record.id, file);
+        const size = file ? sizeOf(file) : undefined;
+        if (!file || size === undefined || record.linksSize === size) continue;
+        const before = linksOf(record);
+        const found = promptLinks(await this.linkWindow(file, size));
+        const latest = this.store.get(record.id);
+        if (latest) this.store.update(record.id, { links: mergeLinks(before, [...found, ...linksOf(latest)]), sourceUrl: undefined, linksSize: size });
+      }
+    } finally {
+      this.backfillingLinks = false;
+    }
+  }
+
+  private async linkWindow(file: string, size: number): Promise<string> {
+    const lines: string[] = [];
+    await readLinesFrom(file, 0, Math.min(size, LINKS_HEAD_BYTES), (line) => lines.push(line));
+    if (size > LINKS_HEAD_BYTES) await readLinesFrom(file, Math.max(LINKS_HEAD_BYTES, size - LINKS_TAIL_BYTES), size, (line) => lines.push(line));
+    return lines.join('\n');
+  }
+
+  private addLinks(id: string, found: string[]): void {
+    const record = this.store.get(id);
+    if (!record || !found.length) return;
+    const current = linksOf(record);
+    const links = mergeLinks(current, found);
+    if (links.length !== current.length) this.store.update(id, { links, sourceUrl: undefined });
+  }
+
+  private linksFromOrcha(): void {
+    for (const record of this.store.all()) {
+      if (!record.orchaSlug || !this.linkedFiles.has(record.id)) continue;
+      const url = firstUrl(this.orchaItems.find((item) => item.slug === record.orchaSlug)?.source);
+      if (url) this.addLinks(record.id, [url]);
+    }
   }
 
   private nameWithClaude(): void {
@@ -486,7 +647,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (!exchange) return;
     this.claudeNamed.add(id);
     if (/^\/orcha\b/.test(exchange.prompt)) return;
-    const stdout = await runNamer(buildNamingPrompt(exchange.prompt, exchange.reply, recentManualNames(this.store.all())), this.namingAbort.signal);
+    const stdout = await runHaiku(buildNamingPrompt(exchange.prompt, exchange.reply, recentManualNames(this.store.all())), this.namingAbort.signal);
     const named = stdout ? parseNamingReply(stdout) : undefined;
     if (named) this.applyClaudeName(id, named, nameSetAt);
   }
@@ -500,6 +661,44 @@ export class SessionsView implements vscode.WebviewViewProvider {
       nameSetAt: undefined,
       ...(wantsInferredType(record) ? { type: named.type, typeInferred: true } : {}),
     });
+  }
+
+  private summarize(previous: Map<string, Live['state'] | undefined>): void {
+    for (const id of this.running) {
+      if (settledSinceLastPoll(previous.has(id), previous.get(id), this.stateOf(id))) this.summaryDue.add(id);
+    }
+    for (const id of this.summaryDue) {
+      if (this.summarizing.size >= MAX_SUMMARIES) return;
+      const state = this.stateOf(id);
+      if (this.summarizing.has(id) || state === 'working' || state === 'background' || state === 'blocked') continue;
+      const record = this.store.get(id);
+      const file = record && (this.live.get(id)?.transcriptPath ?? (this.running.has(id) ? undefined : findTranscript(resumeId(record))));
+      const size = file ? sizeOf(file) : undefined;
+      if (!record || !file || size === undefined) {
+        this.summaryDue.delete(id);
+        continue;
+      }
+      const lastAttemptAt = this.summaryAttempts.get(id) ?? record.summaryAt;
+      const decision = summaryDecision({ file, size, summaryTranscript: record.summaryTranscript, summarySize: record.summarySize, lastAttemptAt }, Date.now());
+      if (decision === 'wait') continue;
+      this.summaryDue.delete(id);
+      if (decision === 'skip') continue;
+      this.summaryAttempts.set(id, new Date().toISOString());
+      this.summarizing.add(id);
+      this.summarizeTranscript(id, file, size)
+        .catch(() => undefined)
+        .finally(() => this.summarizing.delete(id));
+    }
+  }
+
+  private async summarizeTranscript(id: string, file: string, size: number): Promise<void> {
+    const turns = recentTurns(readRange(file, Math.max(0, size - SUMMARY_TAIL_BYTES), size), SUMMARY_PROMPTS);
+    if (!turns.prompts.length && !turns.reply) return;
+    const stdout = await runHaiku(buildSummaryPrompt(turns), this.namingAbort.signal);
+    const summary = stdout ? parseSummaryReply(stdout) : undefined;
+    if (summary && this.store.get(id)) {
+      this.store.update(id, { summary, summaryAt: new Date().toISOString(), summaryTranscript: file, summarySize: size });
+    }
   }
 
   async offerRestore(memory: vscode.Memento): Promise<void> {
@@ -543,8 +742,12 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const now = Date.now();
     for (const record of this.store.all()) {
       const action = windDownAction(record, previous.get(record.id), this.stateOf(record.id), now);
+      const due = pauseDue(record, now);
       if (action === 'reactivate') {
         await this.actions.setStatus(record.id, 'active', false);
+      } else if (due) {
+        await this.actions.setStatus(record.id, 'active', false);
+        if (!this.running.has(record.id)) await this.resume(record.id);
       } else if (action === 'close') {
         await this.actions.setStatus(record.id, 'done', false);
         this.running.delete(record.id);
@@ -598,12 +801,16 @@ export class SessionsView implements vscode.WebviewViewProvider {
     view.webview.html = this.html(view.webview, media);
     view.webview.onDidReceiveMessage((message: ViewMessage) => this.handle(message));
     view.onDidDispose(() => this.bridge.detach());
+    view.onDidChangeVisibility(() => {
+      if (view.visible) view.webview.postMessage({ type: 'repaint' });
+    });
   }
 
   private handle(message: ViewMessage): void {
     switch (message.type) {
       case 'ready':
         this.bridge.detach();
+        this.shownTranscript = undefined;
         this.refresh().then(() => {
           if (this.selected) this.select(this.selected);
         });
@@ -617,18 +824,28 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'select':
         this.select(message.id);
         break;
+      case 'resume':
+        if (message.id === this.selected) this.open(message.id);
+        break;
       case 'input':
         this.noteInterrupt(message.data);
+        this.reactivateOnSubmit(message.data);
         this.bridge.write(message.data);
         break;
       case 'resize':
         this.bridge.resize(message.cols, message.rows);
         break;
       case 'openLink':
-        vscode.env.openExternal(vscode.Uri.parse(message.url));
+        this.openWeb(message.url);
+        break;
+      case 'openLinks':
+        this.openLinks(message.id);
         break;
       case 'setStatus':
-        this.actions.setStatus(message.id, message.status);
+        this.setStatus(message.id, message.status);
+        break;
+      case 'pause':
+        this.pause(message.id, message.until, message.at);
         break;
       case 'setType':
         this.actions.setType(message.id, message.value);
@@ -654,9 +871,27 @@ export class SessionsView implements vscode.WebviewViewProvider {
     }
   }
 
+  private openWeb(url: string): void {
+    if (isWebUrl(url)) vscode.env.openExternal(vscode.Uri.parse(url));
+  }
+
+  private async openLinks(id: string): Promise<void> {
+    const record = this.store.get(id);
+    const links = record ? linksOf(record).filter(isWebUrl) : [];
+    if (links.length <= 1) {
+      if (links[0]) this.openWeb(links[0]);
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      links.map((url) => ({ label: linkLabel(url), detail: url, url })),
+      { placeHolder: 'Open a link from this session', matchOnDetail: true },
+    );
+    if (picked) this.openWeb(picked.url);
+  }
+
   private move(id: string, beforeId: string | null, status: SessionStatus): void {
     this.store.move(id, beforeId);
-    if (this.store.get(id)?.status !== status) this.actions.setStatus(id, status);
+    if (this.store.get(id)?.status !== status) this.setStatus(id, status);
   }
 
   private async linkFolder(): Promise<string | undefined> {
@@ -713,6 +948,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const rows = this.store.all().map((record) => {
       const name = this.displayName(record.id);
       const input = attention.get(record.id)!;
+      const links = linksOf(record);
       return {
         activityAt: input.activityAt,
         needsYou: needsAttention(input, this.selected),
@@ -724,8 +960,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
         status: record.status,
         statusReason: record.statusReason,
         windDownUntil: record.windDownUntil,
+        pausedUntil: record.pausedUntil,
         statusChangedAt: record.statusChangedAt,
         notes: record.notes ?? '',
+        links,
+        linkKind: links[0] && linkKind(links[0]),
+        summary: record.summary,
+        summaryAt: record.summaryAt,
         running: this.running.has(record.id),
         state: this.stateOf(record.id),
         selected: record.id === this.selected,
@@ -775,8 +1016,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
       <div class="notes-head">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5"/></svg>
         <span id="notes-title"></span>
+        <button id="notes-source" class="source-link" hidden></button>
         <button id="notes-toggle" class="icon-button" aria-label="Collapse notes"><svg class="chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 6l4 4 4-4"/></svg></button>
       </div>
+      <div id="notes-summary" class="notes-summary" hidden></div>
       <div class="notes-body">
       <textarea id="notes-text" aria-label="Notes" placeholder="Anything you want to remember about this session"></textarea>
       <div class="notes-foot">

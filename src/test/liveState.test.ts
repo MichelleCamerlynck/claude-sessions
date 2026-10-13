@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { readLive, removeLive } from '../liveState';
+import { claudeSessionChange, readLive, removeLive } from '../liveState';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-sessions-live-'));
 const write = (id: string, content: string) => fs.writeFileSync(path.join(dir, `${id}.json`), content);
@@ -33,4 +33,18 @@ test('remove deletes the file and tolerates a missing one', () => {
   removeLive('d', dir);
   removeLive('d', dir);
   assert.equal(fs.existsSync(path.join(dir, 'd.json')), false);
+});
+
+test('a transcript under another id is saved as the Claude session id', () => {
+  assert.deepEqual(claudeSessionChange({ id: 'row' }, '/p/proj/new.jsonl'), { claudeSessionId: 'new' });
+});
+
+test('nothing changes when the saved id or the row id already matches', () => {
+  assert.equal(claudeSessionChange({ id: 'row', claudeSessionId: 'new' }, '/p/proj/new.jsonl'), undefined);
+  assert.equal(claudeSessionChange({ id: 'row' }, '/p/proj/row.jsonl'), undefined);
+  assert.equal(claudeSessionChange({ id: 'row', claudeSessionId: 'old' }, undefined), undefined);
+});
+
+test('switching back to the row id clears the saved id', () => {
+  assert.deepEqual(claudeSessionChange({ id: 'row', claudeSessionId: 'old' }, '/p/proj/row.jsonl'), { claudeSessionId: undefined });
 });

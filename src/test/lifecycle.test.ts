@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { effectiveState, interruptsTurn, windDownAction } from '../lifecycle';
+import { effectiveState, pauseDue, interruptsTurn, nextMondayMorning, pauseUntil, windDownAction } from '../lifecycle';
 
 const now = Date.parse('2026-09-30T12:00:00Z');
 const windingDown = { status: 'windingDown', windDownUntil: '2026-09-30T14:00:00Z' };
@@ -54,4 +54,35 @@ test('other keys, or keys while Claude is not busy, are not interrupts', () => {
   assert.equal(interruptsTurn('\x1b[A', 'working'), false);
   assert.equal(interruptsTurn('\x1b', 'done'), false);
   assert.equal(interruptsTurn('\x03', undefined), false);
+});
+
+const local = (day: number, hours: number, minutes = 0) => new Date(2026, 9, day, hours, minutes);
+
+test('next Monday morning from midweek is the coming Monday at 08:30', () => {
+  assert.deepEqual(nextMondayMorning(local(14, 15)), local(19, 8, 30));
+});
+
+test('next Monday morning from Sunday is the following day', () => {
+  assert.deepEqual(nextMondayMorning(local(18, 23)), local(19, 8, 30));
+});
+
+test('on Monday before 08:30 it is today', () => {
+  assert.deepEqual(nextMondayMorning(local(12, 7)), local(12, 8, 30));
+});
+
+test('on Monday from 08:30 it is a week later', () => {
+  assert.deepEqual(nextMondayMorning(local(12, 8, 30)), local(19, 8, 30));
+});
+
+test('pausing for a fixed time adds it to now', () => {
+  assert.equal(pauseUntil('1d', new Date(now)).getTime(), now + 24 * 3600_000);
+});
+
+test('a paused session is due once its return time passes', () => {
+  assert.equal(pauseDue({ status: 'paused', pausedUntil: '2026-09-30T12:00:00Z' }, now), true);
+  assert.equal(pauseDue({ status: 'paused', pausedUntil: '2026-09-30T12:00:01Z' }, now), false);
+});
+
+test('a paused session without a return time never comes back by itself', () => {
+  assert.equal(pauseDue({ status: 'paused' }, now), false);
 });

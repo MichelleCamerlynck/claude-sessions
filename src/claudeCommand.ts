@@ -9,6 +9,10 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+export function resumeId(record: { id: string; claudeSessionId?: string }): string {
+  return record.claudeSessionId ?? record.id;
+}
+
 export function claudeCommand(sessionId: string, options: LaunchOptions = {}): string {
   if (options.resume) return `claude --resume ${sessionId}`;
   const parts = ['claude', '--session-id', sessionId];

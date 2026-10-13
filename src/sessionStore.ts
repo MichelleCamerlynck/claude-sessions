@@ -3,7 +3,7 @@ import * as path from 'path';
 import { reorder } from './ordering';
 
 export type SessionType = 'issue' | 'bug' | 'misc';
-export type SessionStatus = 'active' | 'waiting' | 'hold' | 'windingDown' | 'done';
+export type SessionStatus = 'active' | 'waiting' | 'hold' | 'windingDown' | 'paused' | 'done';
 
 export interface SessionRecord {
   version: 1;
@@ -17,12 +17,21 @@ export interface SessionRecord {
   createdAt: string;
   statusChangedAt: string;
   windDownUntil?: string;
+  pausedUntil?: string;
   nameSetAt?: string;
   nameAuto?: 'title' | 'prompt' | 'claude';
   typeInferred?: boolean;
   order?: number;
   seenAt?: string;
   orchaSlug?: string;
+  claudeSessionId?: string;
+  sourceUrl?: string;
+  links?: string[];
+  linksSize?: number;
+  summary?: string;
+  summaryAt?: string;
+  summaryTranscript?: string;
+  summarySize?: number;
   [unknownField: string]: unknown;
 }
 
@@ -35,7 +44,7 @@ export class SessionStore {
     for (const file of fs.readdirSync(dir)) {
       if (!file.endsWith('.json')) continue;
       try {
-        const record = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as SessionRecord;
+        const record = migrate(JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as SessionRecord);
         this.records.set(record.id, record);
       } catch {
         // A half-written or hand-edited file must not take the whole view down.
@@ -114,4 +123,9 @@ export class SessionStore {
   private notify(): void {
     for (const listener of this.listeners) listener();
   }
+}
+
+function migrate(record: SessionRecord): SessionRecord {
+  const { holdUntil, ...rest } = record;
+  return holdUntil === undefined ? record : { ...rest, status: 'paused', pausedUntil: holdUntil as string };
 }

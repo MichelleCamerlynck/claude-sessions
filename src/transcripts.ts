@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { mergeLinks } from './links';
 
 export const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 
@@ -67,6 +68,17 @@ function userPrompt(entry: Record<string, unknown>): string | undefined {
   return content.startsWith('<') && !content.startsWith('<pasted_content') ? undefined : content;
 }
 
+export function hasConversation(text: string): boolean {
+  return parseLines(text).some((entry) => {
+    if (entry.type === 'assistant') return true;
+    if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) return false;
+    const raw = (entry.message as { content?: unknown } | undefined)?.content;
+    const content = promptText(raw)?.trim();
+    if (content) return !content.startsWith('<local-command');
+    return Array.isArray(raw) && raw.length > 0;
+  });
+}
+
 const LOCAL_COMMANDS = new Set([
   '/clear',
   '/compact',
@@ -91,6 +103,26 @@ export function firstTaskPrompt(text: string): string | undefined {
   return undefined;
 }
 
+export function urlsIn(text: string | undefined): string[] {
+  if (!text) return [];
+  return [...text.matchAll(/https?:\/\/[^\s<>"'`|)\]]+/g)]
+    .map((match) => match[0].replace(/[.,;:!?*_]+$/, ''))
+    .filter((url) => /^https?:\/\/\S/.test(url));
+}
+
+export function firstUrl(text: string | undefined): string | undefined {
+  return urlsIn(text)[0];
+}
+
+export function promptLinks(text: string): string[] {
+  const found: string[] = [];
+  for (const entry of parseLines(text)) {
+    const prompt = userPrompt(entry);
+    if (prompt && !LOCAL_COMMANDS.has(prompt.split(/\s/, 1)[0])) found.push(...urlsIn(prompt));
+  }
+  return mergeLinks([], found);
+}
+
 export interface Exchange {
   prompt: string;
   reply: string;
@@ -112,6 +144,69 @@ export function firstExchange(text: string): Exchange | undefined {
     if (reply) parts.push(reply);
   }
   return prompt && parts.length ? { prompt, reply: parts.join('\n\n') } : undefined;
+}
+
+export interface RecentTurns {
+  prompts: string[];
+  reply?: string;
+}
+
+export function recentTurns(text: string, promptCount: number): RecentTurns {
+  const prompts: string[] = [];
+  let reply: string | undefined;
+  for (const entry of parseLines(text)) {
+    const prompt = userPrompt(entry);
+    if (prompt) {
+      if (!LOCAL_COMMANDS.has(prompt.split(/\s/, 1)[0])) prompts.push(prompt);
+      continue;
+    }
+    if (entry.type !== 'assistant' || entry.isSidechain) continue;
+    const content = (entry.message as { content?: unknown } | undefined)?.content;
+    const said = Array.isArray(content) ? promptText(content)?.trim() : undefined;
+    if (said) reply = said;
+  }
+  return { prompts: prompts.slice(-promptCount), reply };
+}
+
+export interface TranscriptMessage {
+  kind: 'user' | 'assistant' | 'tool';
+  text: string;
+}
+
+export interface TranscriptView {
+  messages: TranscriptMessage[];
+  omitted: boolean;
+}
+
+const TOOL_DETAIL_KEYS = ['description', 'file_path', 'command', 'pattern', 'url', 'query', 'skill', 'path', 'prompt'];
+const MAX_TOOL_LINE = 160;
+
+function toolLine(part: { name?: unknown; input?: unknown }): string {
+  const name = typeof part.name === 'string' ? part.name : 'Tool';
+  const input = (part.input ?? {}) as Record<string, unknown>;
+  const detail = TOOL_DETAIL_KEYS.map((key) => input[key]).find((value): value is string => typeof value === 'string' && value.trim() !== '');
+  const line = detail ? `${name}: ${detail.replace(/\s+/g, ' ').trim()}` : name;
+  return line.length > MAX_TOOL_LINE ? `${line.slice(0, MAX_TOOL_LINE)}…` : line;
+}
+
+export function transcriptView(text: string, truncated: boolean, maxMessages: number): TranscriptView {
+  const messages: TranscriptMessage[] = [];
+  for (const entry of parseLines(text)) {
+    if (entry.isSidechain || entry.isMeta) continue;
+    const prompt = userPrompt(entry);
+    if (prompt) {
+      if (!LOCAL_COMMANDS.has(prompt.split(/\s/, 1)[0])) messages.push({ kind: 'user', text: prompt });
+      continue;
+    }
+    if (entry.type !== 'assistant') continue;
+    const content = (entry.message as { content?: unknown } | undefined)?.content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) messages.push({ kind: 'assistant', text: part.text.trim() });
+      if (part?.type === 'tool_use') messages.push({ kind: 'tool', text: toolLine(part) });
+    }
+  }
+  return { messages: messages.slice(-maxMessages), omitted: truncated || messages.length > maxMessages };
 }
 
 export function findTranscript(id: string, dir = PROJECTS_DIR): string | undefined {
