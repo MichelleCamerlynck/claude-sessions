@@ -6,7 +6,7 @@ import { removeLive } from './liveState';
 import { Tmux } from './tmux';
 
 function windDownHours(): number {
-  return vscode.workspace.getConfiguration('claudeSessions').get<number>('windDownHours') ?? 3;
+  return vscode.workspace.getConfiguration('claudeSessions').get<number>('windDownHours') ?? 12;
 }
 
 export class SessionActions {

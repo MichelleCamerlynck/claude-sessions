@@ -175,7 +175,7 @@
         },
         "claudeSessions.windDownHours": {
           "type": "number",
-          "default": 3,
+          "default": 12,
           "minimum": 0.1,
           "description": "Hours without activity before a Winding down session is closed and marked Done."
         },
