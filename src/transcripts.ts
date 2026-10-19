@@ -168,6 +168,16 @@ export function recentTurns(text: string, promptCount: number): RecentTurns {
   return { prompts: prompts.slice(-promptCount), reply };
 }
 
+export function lastConversationAt(text: string): number | undefined {
+  let latest: number | undefined;
+  for (const entry of parseLines(text)) {
+    if ((entry.type !== 'user' && entry.type !== 'assistant') || entry.isMeta || typeof entry.timestamp !== 'string') continue;
+    const at = Date.parse(entry.timestamp);
+    if (!Number.isNaN(at) && (latest === undefined || at > latest)) latest = at;
+  }
+  return latest;
+}
+
 export interface TranscriptMessage {
   kind: 'user' | 'assistant' | 'tool';
   text: string;

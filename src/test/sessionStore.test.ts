@@ -52,6 +52,17 @@ test('a timed hold from before the paused status loads as paused', () => {
   assert.equal('holdUntil' in record!, false);
 });
 
+test('a waiting record from before the status was removed loads as on hold', () => {
+  const dir = tempDir();
+  fs.writeFileSync(
+    path.join(dir, 's1.json'),
+    JSON.stringify({ version: 1, id: 's1', type: null, status: 'waiting', statusReason: 'PR review', cwd: '/w', createdAt: 'x', statusChangedAt: 'x' }),
+  );
+  const record = new SessionStore(dir).get('s1');
+  assert.equal(record?.status, 'hold');
+  assert.equal(record?.statusReason, 'PR review');
+});
+
 test('clearing a field removes it from disk', () => {
   const dir = tempDir();
   const store = new SessionStore(dir);

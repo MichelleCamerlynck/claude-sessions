@@ -3,6 +3,7 @@ import { execFile } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { EventLog } from './eventLog';
 import { claudeCommand, LaunchOptions, resumeId } from './claudeCommand';
 import { findOrchaRoots, listOrchaItems } from './orcha';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
@@ -61,13 +62,15 @@ const CLAUDE_NAMING_SINCE_KEY = 'claudeNamingSince';
 
 export function activate(context: vscode.ExtensionContext): void {
   const store = new SessionStore(path.join(context.globalStorageUri.fsPath, 'records'));
+  const events = new EventLog(path.join(context.globalStorageUri.fsPath, 'events.jsonl'));
   const tmux = new Tmux(vscode.Uri.joinPath(context.extensionUri, 'media', 'tmux.conf').fsPath);
 
-  const resume = async (id: string) => {
+  const resume = async (id: string, autoReason?: string) => {
     const record = store.get(id);
     if (!record) return;
     try {
       await tmux.start(id, record.cwd, claudeCommand(resumeId(record), { resume: true }));
+      events.log('resume', { id, ...(autoReason && { auto: true, reason: autoReason }) });
     } catch (error) {
       vscode.window.showErrorMessage(`Could not resume the session: ${(error as Error).message}`);
     }
@@ -86,9 +89,9 @@ export function activate(context: vscode.ExtensionContext): void {
     claudeNamingSince = new Date().toISOString();
     context.globalState.update(CLAUDE_NAMING_SINCE_KEY, claudeNamingSince);
   }
-  const view = new SessionsView(context.extensionUri, store, tmux, resume, orchaRoots, claudeNamingSince);
+  const view = new SessionsView(context.extensionUri, store, tmux, resume, orchaRoots, claudeNamingSince, events);
 
-  const start = async (cwd: string, options: LaunchOptions = {}, extras: Partial<SessionRecord> = {}) => {
+  const start = async (cwd: string, options: LaunchOptions = {}, extras: Partial<SessionRecord> = {}, source = 'new') => {
     const id = crypto.randomUUID();
     try {
       await tmux.start(id, cwd, claudeCommand(id, options));
@@ -97,9 +100,10 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     store.create(id, cwd);
+    events.log('created', { id, source });
     if (Object.keys(extras).length) store.update(id, extras);
     await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
-    await view.select(id);
+    await view.select(id, 'created');
     return id;
   };
 
@@ -118,7 +122,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showErrorMessage(`Claude Sessions: ${(error as Error).message}`);
       }
     });
-  const statuses: SessionStatus[] = ['active', 'hold', 'waiting', 'windingDown', 'done'];
+  const statuses: SessionStatus[] = ['active', 'hold', 'windingDown', 'done'];
   const types: [string, SessionType | null][] = [['issue', 'issue'], ['bug', 'bug'], ['misc', 'misc'], ['none', null]];
 
   context.subscriptions.push(
@@ -148,12 +152,12 @@ export function activate(context: vscode.ExtensionContext): void {
       const prompt = args?.prompt ?? (await vscode.window.showInputBox({ prompt: 'First prompt for Claude' }));
       if (!prompt) return undefined;
       const extras = args?.name ? { name: args.name, nameSetAt: new Date().toISOString() } : {};
-      return start(defaultFolder(), { prompt }, extras);
+      return start(defaultFolder(), { prompt }, extras, 'planner-prompt');
     }),
     vscode.commands.registerCommand('claudeSessions.open', async (args?: { sessionId?: string }) => {
       if (!args?.sessionId || !store.get(args.sessionId)) return false;
       await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
-      await view.select(args.sessionId);
+      await view.select(args.sessionId, 'open-command');
       return true;
     }),
     vscode.commands.registerCommand('claudeSessions.resumeExisting', () => resumeExisting()),
@@ -189,8 +193,9 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     store.create(id, cwd!);
+    events.log('created', { id, source: 'adopted-resume' });
     await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
-    await view.select(id);
+    await view.select(id, 'created');
   };
 
   const sessionForOrcha = async () => {
@@ -217,9 +222,10 @@ export function activate(context: vscode.ExtensionContext): void {
       orchaSlug: slug,
       name,
       nameSetAt: new Date().toISOString(),
-    });
+    }, 'orcha');
   };
 
+  view.repairFolderLinks(context.globalState).catch(() => undefined);
   view.offerRestore(context.globalState);
 }
 

@@ -11,6 +11,7 @@ import {
   listOrchaItems,
   mentionedOrchaSlug,
   parseOrchaStatus,
+  supportsOrchaLink,
 } from '../orcha';
 
 const status = (slug: string, updated: string, current = '- Doing the thing.') => `---
@@ -171,8 +172,10 @@ const orchaItems = [
 const userLine = (content: unknown) => JSON.stringify({ type: 'user', message: { role: 'user', content } });
 const orchaCommand = (args: string) =>
   userLine(`<command-message>orcha</command-message>\n<command-name>/orcha</command-name>\n<command-args>${args}</command-args>`);
+const assistantLine = (content: unknown) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content } });
 const mentioning = (folder: string, times: number) =>
-  userLine([{ type: 'tool_result', content: Array(times).fill(`see orcha.local/${folder}/STATUS.md`).join(' ') }]);
+  assistantLine(Array(times).fill({ type: 'tool_use', name: 'Read', input: { file_path: `/repo/.claude/orcha.local/${folder}/STATUS.md` } }));
+const listing = (folder: string) => `.claude/orcha.local/${folder}/STATUS.md\n.claude/orcha.local/${folder}/plan.md`;
 
 const slugFrom = (lines: string[]) => {
   const mentions = emptyOrchaMentions();
@@ -219,4 +222,27 @@ test('does not link when folder references are few or ambiguous', () => {
   assert.equal(slugFrom([mentioning('2026-09-14-pw-ids', 2)]), undefined);
   assert.equal(slugFrom([mentioning('2026-09-14-pw-ids', 10), mentioning('2026-09-20-optima-migration', 6)]), undefined);
   assert.equal(slugFrom([mentioning('2026-08-01-archived-item', 30), mentioning('2026-09-14-pw-ids', 3)]), undefined);
+});
+
+test('counts folder mentions only in the conversation, not in request metadata or tool output', () => {
+  const folder = '2026-09-14-pw-ids';
+  const apiRequest = JSON.stringify({ type: 'api-request', params: { system: [{ type: 'text', text: listing(folder) }] } });
+  const toolOutput = userLine([{ type: 'tool_result', content: listing(folder) }]);
+  const injected = JSON.stringify({ type: 'user', isMeta: true, message: { role: 'user', content: [{ type: 'text', text: listing(folder) }] } });
+  assert.equal(slugFrom(Array(20).fill([apiRequest, toolOutput, injected]).flat()), undefined);
+  assert.deepEqual(slugFrom([userLine(`look at orcha.local/${folder}`), assistantLine([{ type: 'text', text: `reading orcha.local/${folder}/plan.md` }]), mentioning(folder, 1)]), {
+    slug: 'pw-ids',
+    source: 'folder',
+  });
+});
+
+test('a link is supported by an /orcha command or enough folder mentions of its item', () => {
+  const mentions = (lines: string[]) => {
+    const collected = emptyOrchaMentions();
+    for (const line of lines) collectOrchaMentions(line, collected);
+    return collected;
+  };
+  assert.equal(supportsOrchaLink(mentions([orchaCommand('pw-ids')]), 'pw-ids', orchaItems), true);
+  assert.equal(supportsOrchaLink(mentions([mentioning('2026-09-14-pw-ids', 3)]), 'pw-ids', orchaItems), true);
+  assert.equal(supportsOrchaLink(mentions([mentioning('2026-09-14-pw-ids', 2), mentioning('2026-09-20-optima-migration', 30)]), 'pw-ids', orchaItems), false);
 });

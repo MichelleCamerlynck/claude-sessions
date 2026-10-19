@@ -520,3 +520,20 @@ footer {
 .orcha-value { line-height: 1.5; overflow-wrap: anywhere; }
 .orcha-field.blocked .orcha-label, .orcha-field.blocked .orcha-value { color: var(--interrupted); }
 .orcha-field.blocked .orcha-value { font-weight: 600; }
+
+.brief {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 6px 8px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-sideBar-background);
+  font-size: 12px;
+}
+.brief[hidden] { display: none; }
+.brief-icon { flex-shrink: 0; margin-top: 2px; color: var(--vscode-descriptionForeground); }
+.brief-body { flex: 1 1 0; min-width: 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+.brief-line { grid-column: 1 / -1; line-height: 1.5; overflow-wrap: anywhere; }
+.brief-pending { grid-column: 1 / -1; line-height: 1.5; font-style: italic; color: var(--vscode-descriptionForeground); }
+#brief-close { flex-shrink: 0; }

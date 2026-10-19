@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { containsInterrupt, firstExchange, firstTaskPrompt, firstUrl, hasConversation, lastCustomTitle, promptLinks, readRange, recentTranscripts, recentTurns, summarizeTranscript, transcriptView } from '../transcripts';
+import { containsInterrupt, firstExchange, firstTaskPrompt, firstUrl, hasConversation, lastConversationAt, lastCustomTitle, promptLinks, readRange, recentTranscripts, recentTurns, summarizeTranscript, transcriptView } from '../transcripts';
 
 const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
 
@@ -306,4 +306,17 @@ test('an image-only user prompt counts as a conversation', () => {
 
 test('a user prompt starting with < still counts as a conversation', () => {
   assert.equal(hasConversation(lines({ type: 'user', message: { content: '<div>why is this broken</div>' } })), true);
+});
+
+test('lastConversationAt ignores bookkeeping lines written on resume or exit', () => {
+  const text = lines(
+    { type: 'user', timestamp: '2026-10-01T10:00:00.000Z', message: { content: 'go' } },
+    { type: 'assistant', timestamp: '2026-10-01T11:51:20.000Z', message: { content: [] } },
+    { type: 'user', isMeta: true, timestamp: '2026-10-05T06:32:36.000Z' },
+    { type: 'system', timestamp: '2026-10-05T06:32:36.000Z' },
+    { type: 'last-prompt', lastPrompt: 'go' },
+    { type: 'cost-state' },
+  );
+  assert.equal(lastConversationAt(text), Date.parse('2026-10-01T11:51:20.000Z'));
+  assert.equal(lastConversationAt(lines({ type: 'cost-state' })), undefined);
 });

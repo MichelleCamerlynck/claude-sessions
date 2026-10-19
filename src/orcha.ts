@@ -138,16 +138,29 @@ export function emptyOrchaMentions(): OrchaMentions {
   return { commands: [], folders: new Map() };
 }
 
-function userText(line: string): string[] {
+function parseEntry(line: string) {
   try {
-    const entry = JSON.parse(line);
-    if (entry?.type !== 'user') return [];
-    const content = entry.message?.content;
-    if (typeof content === 'string') return [content];
-    return Array.isArray(content) ? content.filter((part) => part?.type === 'text').map((part) => String(part.text ?? '')) : [];
+    return JSON.parse(line);
   } catch {
-    return [];
+    return undefined;
   }
+}
+
+function userText(entry: ReturnType<typeof parseEntry>): string[] {
+  if (entry?.type !== 'user') return [];
+  const content = entry.message?.content;
+  if (typeof content === 'string') return [content];
+  return Array.isArray(content) ? content.filter((part) => part?.type === 'text').map((part) => String(part.text ?? '')) : [];
+}
+
+function conversationText(entry: ReturnType<typeof parseEntry>): string[] {
+  if (entry?.isSidechain || entry?.isMeta) return [];
+  if (entry?.type === 'user') return userText(entry);
+  const content = entry?.type === 'assistant' ? entry.message?.content : undefined;
+  if (!Array.isArray(content)) return [];
+  return content.map((part) =>
+    part?.type === 'text' ? String(part.text ?? '') : part?.type === 'tool_use' ? JSON.stringify(part.input ?? {}) : '',
+  );
 }
 
 function commandSlug(token: string | undefined): string | undefined {
@@ -157,15 +170,17 @@ function commandSlug(token: string | undefined): string | undefined {
 
 export function collectOrchaMentions(line: string, mentions: OrchaMentions): void {
   if (line.includes(ORCHA_COMMAND_MARKER)) {
-    for (const text of userText(line)) {
+    for (const text of userText(parseEntry(line))) {
       const args = /<command-name>\/orcha<\/command-name>\s*<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1];
       const slug = commandSlug(args?.trim().split(/\s+/)[0]);
       if (slug) mentions.commands.push(slug);
     }
   }
   if (line.includes(ORCHA_FOLDER_MARKER)) {
-    for (const match of line.matchAll(/orcha\.local\/(\d{4}-\d{2}-\d{2}-[\w-]+)/g)) {
-      mentions.folders.set(match[1], (mentions.folders.get(match[1]) ?? 0) + 1);
+    for (const text of conversationText(parseEntry(line))) {
+      for (const match of text.matchAll(/orcha\.local\/(\d{4}-\d{2}-\d{2}-[\w-]+)/g)) {
+        mentions.folders.set(match[1], (mentions.folders.get(match[1]) ?? 0) + 1);
+      }
     }
   }
 }
@@ -176,6 +191,15 @@ const FOLDER_DOMINANCE = 2;
 export interface OrchaMention {
   slug: string;
   source: 'command' | 'folder';
+}
+
+const undated = (folder: string) => folder.replace(/^\d{4}-\d{2}-\d{2}-/, '');
+
+export function supportsOrchaLink(mentions: OrchaMentions, slug: string, items: Pick<OrchaItem, 'slug' | 'folder'>[]): boolean {
+  const folder = items.find((item) => item.slug === slug)?.folder;
+  const folderName = folder ? path.basename(folder) : undefined;
+  if (mentions.commands.some((token) => token === slug || (folderName && token === undated(folderName)))) return true;
+  return [...mentions.folders].some(([name, count]) => count >= MIN_FOLDER_MENTIONS && (name === folderName || undated(name) === slug));
 }
 
 export function mentionedOrchaSlug(mentions: OrchaMentions, items: Pick<OrchaItem, 'slug' | 'folder'>[]): OrchaMention | undefined {

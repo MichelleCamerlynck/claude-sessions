@@ -3,7 +3,7 @@ import * as path from 'path';
 import { reorder } from './ordering';
 
 export type SessionType = 'issue' | 'bug' | 'misc';
-export type SessionStatus = 'active' | 'waiting' | 'hold' | 'windingDown' | 'paused' | 'done';
+export type SessionStatus = 'active' | 'hold' | 'windingDown' | 'paused' | 'done';
 
 export interface SessionRecord {
   version: 1;
@@ -32,6 +32,11 @@ export interface SessionRecord {
   summaryAt?: string;
   summaryTranscript?: string;
   summarySize?: number;
+  brief?: string;
+  briefAt?: string;
+  briefTranscript?: string;
+  briefActivityAt?: string;
+  briefDismissedAt?: string;
   [unknownField: string]: unknown;
 }
 
@@ -127,5 +132,6 @@ export class SessionStore {
 
 function migrate(record: SessionRecord): SessionRecord {
   const { holdUntil, ...rest } = record;
-  return holdUntil === undefined ? record : { ...rest, status: 'paused', pausedUntil: holdUntil as string };
+  if (holdUntil !== undefined) return { ...rest, status: 'paused', pausedUntil: holdUntil as string };
+  return (record.status as string) === 'waiting' ? { ...record, status: 'hold' } : record;
 }

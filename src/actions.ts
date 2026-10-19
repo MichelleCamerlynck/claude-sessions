@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { typeChange } from './autoType';
 import { resumeId } from './claudeCommand';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
+import { EventLog } from './eventLog';
 import { removeLive } from './liveState';
 import { Tmux } from './tmux';
 
@@ -15,9 +16,10 @@ export class SessionActions {
     private readonly tmux: Tmux,
     private readonly displayName: (id: string) => string | undefined,
     private readonly hasActivity: (id: string) => boolean,
+    private readonly events: EventLog,
   ) {}
 
-  async setStatus(id: string, status: SessionStatus, askReason = true, pausedUntil?: string): Promise<void> {
+  async setStatus(id: string, status: SessionStatus, pausedUntil?: string, autoReason?: string): Promise<void> {
     const record = this.store.get(id);
     if (!record) return;
     const now = new Date();
@@ -28,19 +30,11 @@ export class SessionActions {
       windDownUntil: undefined,
       pausedUntil: status === 'paused' ? pausedUntil : undefined,
     };
-    if (status === 'waiting' && askReason) {
-      const reason = await vscode.window.showInputBox({
-        prompt: 'What are you waiting on?',
-        placeHolder: 'PR #15846 review, Mark',
-        value: record.statusReason,
-      });
-      if (reason === undefined) return;
-      changes.statusReason = reason.trim() || undefined;
-    }
     if (status === 'windingDown') {
       changes.windDownUntil = new Date(now.getTime() + windDownHours() * 3600_000).toISOString();
     }
     this.store.update(id, changes);
+    this.events.log('status', { id, from: record.status, to: status, pausedUntil: changes.pausedUntil, ...(autoReason && { auto: true, reason: autoReason }) });
     if (status === 'done') await this.tmux.kill(id);
   }
 
@@ -73,9 +67,10 @@ export class SessionActions {
     await this.remove(id);
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, reason?: string): Promise<void> {
     await this.tmux.kill(id);
     this.store.delete(id);
+    this.events.log('deleted', { id, ...(reason && { auto: true, reason }) });
     removeLive(id);
   }
 

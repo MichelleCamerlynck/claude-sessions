@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { SessionActions } from './actions';
-import { AttentionInput, isStale, needsAttention, nextNeedingAttention, waitingDue } from './attention';
+import { EventLog } from './eventLog';
+import { AttentionInput, isStale, needsAttention, nextNeedingAttention } from './attention';
 import { resolveFileRef } from './fileLinks';
 import { isWebUrl, linkKind, linkLabel, linksOf, mergeLinks } from './links';
 import { effectiveState, pauseDue, interruptsTurn, PauseChoice, pauseUntil, windDownAction } from './lifecycle';
@@ -13,6 +14,7 @@ import { autoName, autoNameChange, newestTitle, pickDisplayName } from './naming
 import { typeChange, wantsInferredType } from './autoType';
 import { buildNamingPrompt, createdSinceNaming, NamingReply, parseNamingReply, recentManualNames } from './claudeNamer';
 import { runHaiku } from './haiku';
+import { BRIEF_PROMPTS, briefIsCurrent, buildBriefPrompt, parseBriefReply, shouldBrief } from './brief';
 import { buildSummaryPrompt, parseSummaryReply, settledSinceLastPoll, SUMMARY_PROMPTS, summaryDecision } from './summarizer';
 import {
   collectOrchaMentions,
@@ -24,6 +26,7 @@ import {
   OrchaItem,
   OrchaMentions,
   readOrchaItem,
+  supportsOrchaLink,
 } from './orcha';
 import { sessionsToRestore } from './restore';
 import {
@@ -33,6 +36,7 @@ import {
   firstTaskPrompt,
   hasConversation,
   firstUrl,
+  lastConversationAt,
   lastCustomTitle,
   promptLinks,
   readLinesFrom,
@@ -49,7 +53,7 @@ type ViewMessage =
   | { type: 'ready' }
   | { type: 'newSession' }
   | { type: 'newSessionMenu' }
-  | { type: 'select'; id: string }
+  | { type: 'select'; id: string; via?: string }
   | { type: 'resume'; id: string }
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number }
@@ -63,7 +67,8 @@ type ViewMessage =
   | { type: 'move'; id: string; beforeId: string | null; status: SessionStatus }
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
   | { type: 'openFile'; text: string }
-  | { type: 'openOrchaFile'; file: string };
+  | { type: 'openOrchaFile'; file: string }
+  | { type: 'dismissBrief'; id: string };
 
 function isTyped(record: SessionRecord): boolean {
   return record.type !== null || record.typeInferred !== undefined;
@@ -117,7 +122,7 @@ function itemStamps(root: string): string {
 const POLL_MS = 2000;
 const EMPTY_ROOTS_TTL_MS = 30_000;
 const LABEL_HEAD_BYTES = 128 * 1024;
-const REACTIVATED_BY_INPUT = new Set<SessionStatus>(['done', 'waiting', 'hold', 'windingDown', 'paused']);
+const REACTIVATED_BY_INPUT = new Set<SessionStatus>(['done', 'hold', 'windingDown', 'paused']);
 const LABEL_TAIL_BYTES = 256 * 1024;
 const DORMANT_LABELS_PER_POLL = 5;
 const LINKS_HEAD_BYTES = 3 * 1024 * 1024;
@@ -125,8 +130,12 @@ const LINKS_TAIL_BYTES = 1024 * 1024;
 const NAMING_MAX_BYTES = 4 * 1024 * 1024;
 const SUMMARY_TAIL_BYTES = 512 * 1024;
 const MAX_SUMMARIES = 2;
+const BRIEF_ACTIVITY_BYTES = 256 * 1024;
+const BRIEF_HEAD_BYTES = 256 * 1024;
+const BRIEF_TAIL_BYTES = 1024 * 1024;
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
 const TRANSCRIPT_MESSAGES = 300;
+const FOLDER_LINK_REPAIR_KEY = 'orchaFolderLinksRepaired';
 
 export class SessionsView implements vscode.WebviewViewProvider {
   static readonly id = 'claudeSessions.sessions';
@@ -150,6 +159,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private readonly summaryDue = new Set<string>();
   private readonly summarizing = new Set<string>();
   private readonly summaryAttempts = new Map<string, string>();
+  private readonly briefing = new Map<string, { file: string; activityAt: number }>();
+  private readonly briefGenerating = new Set<string>();
+  private readonly briefFailures = new Map<string, string>();
   private shownTranscript?: { id: string; file?: string; size?: number };
   private refreshQueued?: NodeJS.Timeout;
   private readonly pendingRenames = new Map<string, string>();
@@ -168,11 +180,12 @@ export class SessionsView implements vscode.WebviewViewProvider {
     private readonly extensionUri: vscode.Uri,
     private readonly store: SessionStore,
     private readonly tmux: Tmux,
-    private readonly resume: (id: string) => Promise<void>,
+    private readonly resume: (id: string, autoReason?: string) => Promise<void>,
     private readonly orchaRoots: () => Promise<string[]>,
     private readonly claudeNamingSince: string,
+    private readonly events: EventLog,
   ) {
-    this.actions = new SessionActions(store, tmux, (id) => this.displayName(id), (id) => this.hasActivity(id));
+    this.actions = new SessionActions(store, tmux, (id) => this.displayName(id), (id) => this.hasActivity(id), events);
     this.bridge = new PtyBridge(
       tmux,
       (data) => this.view?.webview.postMessage({ type: 'output', data }),
@@ -206,11 +219,14 @@ export class SessionsView implements vscode.WebviewViewProvider {
     for (const disposable of this.disposables) disposable.dispose();
   }
 
-  async select(id: string): Promise<void> {
+  async select(id: string, via = 'other'): Promise<void> {
     this.selected = id;
+    this.events.log('select', { id, via });
     this.store.update(id, { seenAt: new Date().toISOString() });
     this.summaryDue.add(id);
     await this.refresh();
+    this.considerBrief(id);
+    this.render();
     if (this.running.has(id) || this.store.get(id)?.status !== 'done') {
       await this.open(id);
       return;
@@ -297,6 +313,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const file = shown ? shown.file : this.live.get(record.id)?.transcriptPath ?? findTranscript(resumeId(record));
     const size = file ? sizeOf(file) : undefined;
     if (shown && shown.size === size) return;
+    if (this.shownTranscript?.id !== record.id) this.events.log('doneView', { id: record.id });
     this.shownTranscript = { id: record.id, file, size };
     const view =
       file && size
@@ -370,6 +387,31 @@ export class SessionsView implements vscode.WebviewViewProvider {
       });
   }
 
+  async repairFolderLinks(memory: vscode.Memento): Promise<void> {
+    if (memory.get<boolean>(FOLDER_LINK_REPAIR_KEY)) return;
+    await this.refreshOrcha();
+    if (!this.orchaItems.length) return;
+    for (const record of this.store.all()) {
+      const slug = record.orchaSlug;
+      if (!slug || record.typeInferred === undefined) continue;
+      const file = this.live.get(record.id)?.transcriptPath ?? findTranscript(resumeId(record));
+      const size = file ? sizeOf(file) : undefined;
+      if (!file || size === undefined) continue;
+      const mentions = emptyOrchaMentions();
+      await readLinesFrom(file, 0, size, (line) => collectOrchaMentions(line, mentions));
+      const original = findTranscript(record.id);
+      const originalSize = original && original !== file ? sizeOf(original) : undefined;
+      if (original && originalSize !== undefined) await readLinesFrom(original, 0, originalSize, (line) => collectOrchaMentions(line, mentions));
+      const named = linkedOrchaItem(this.orchaItems, undefined, this.displayName(record.id))?.slug === slug;
+      const latest = this.store.get(record.id);
+      if (named || supportsOrchaLink(mentions, slug, this.orchaItems) || latest?.orchaSlug !== slug) continue;
+      this.events.log('repairUnlink', { id: record.id, slug, typeReset: Boolean(latest.typeInferred) });
+      this.store.update(record.id, { orchaSlug: undefined, ...(latest.typeInferred ? { type: null, typeInferred: undefined } : {}) });
+      this.labelled.delete(record.id);
+    }
+    await memory.update(FOLDER_LINK_REPAIR_KEY, true);
+  }
+
   private orchaPanel() {
     if (!this.orcha) return null;
     const { folder, slug, stage, current, nextStep, blockers, prs } = this.orcha.item;
@@ -402,7 +444,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const activity = this.activityAt(id);
     const seen = record.seenAt;
     const newActivity = activity && (!seen || Date.parse(activity) > Date.parse(seen));
-    if (newActivity || waitingDue(record, Date.now())) this.store.update(id, { seenAt: new Date().toISOString() });
+    if (newActivity) this.store.update(id, { seenAt: new Date().toISOString() });
   }
 
   private attentionInputs(): AttentionInput[] {
@@ -424,7 +466,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       return;
     }
     await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
-    await this.select(next);
+    await this.select(next, 'jump');
   }
 
   async setStatus(id: string, requested: SessionStatus): Promise<void> {
@@ -433,7 +475,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (status === current) return;
     const leaving = status === 'done' || status === 'windingDown';
     if (leaving && id === this.selected) this.view?.webview.postMessage({ type: 'advanceFrom', id });
-    if (leaving && !this.hasActivity(id)) await this.actions.remove(id);
+    if (leaving && !this.hasActivity(id)) await this.actions.remove(id, 'empty');
     else await this.actions.setStatus(id, status);
   }
 
@@ -441,7 +483,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const now = new Date();
     const resumeAt = at === undefined ? until && pauseUntil(until, now) : new Date(Date.parse(at));
     if (!resumeAt || !(resumeAt.getTime() > now.getTime())) return;
-    await this.actions.setStatus(id, 'paused', false, resumeAt.toISOString());
+    await this.actions.setStatus(id, 'paused', resumeAt.toISOString());
   }
 
   private hasActivity(id: string): boolean {
@@ -461,7 +503,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const id = this.bridge.attached;
     const status = id && this.store.get(id)?.status;
     if (!id || data !== '\r' || !status || !REACTIVATED_BY_INPUT.has(status)) return;
-    this.actions.setStatus(id, 'active', false);
+    this.actions.setStatus(id, 'active', undefined, 'input');
   }
 
   toggleList(): void {
@@ -701,6 +743,73 @@ export class SessionsView implements vscode.WebviewViewProvider {
     }
   }
 
+  private considerBrief(id: string): void {
+    const record = this.store.get(id);
+    if (!record || record.status === 'done') return;
+    let target = this.briefing.get(id);
+    if (!target) {
+      const file = this.live.get(id)?.transcriptPath ?? findTranscript(resumeId(record));
+      const size = file ? sizeOf(file) : undefined;
+      if (!file || !size) return;
+      const activityAt = lastConversationAt(readRange(file, Math.max(0, size - BRIEF_ACTIVITY_BYTES), size));
+      const afterHours = vscode.workspace.getConfiguration('claudeSessions').get<number>('briefAfterHours') ?? 4;
+      const input = { status: record.status, lastActivityAt: activityAt, briefDismissedAt: record.briefDismissedAt };
+      if (activityAt === undefined || !shouldBrief(input, Date.now(), afterHours)) return;
+      target = { file, activityAt };
+      this.briefing.set(id, target);
+      this.events.log('brief', { id, action: 'shown' });
+    }
+    const key = `${target.file}|${target.activityAt}`;
+    if (briefIsCurrent(record, target.file, target.activityAt) || this.briefGenerating.has(id) || this.briefFailures.get(id) === key) return;
+    if (this.briefGenerating.size >= MAX_SUMMARIES) return;
+    this.briefGenerating.add(id);
+    this.writeBrief(id, target.file, target.activityAt)
+      .catch(() => false)
+      .then((written) => {
+        if (!written) this.briefFailures.set(id, key);
+      })
+      .finally(() => {
+        this.briefGenerating.delete(id);
+        this.scheduleRefresh();
+      });
+  }
+
+  private async writeBrief(id: string, file: string, activityAt: number): Promise<boolean> {
+    const size = sizeOf(file);
+    if (!size) return false;
+    const opening = firstTaskPrompt(readRange(file, 0, Math.min(size, BRIEF_HEAD_BYTES)));
+    const turns = recentTurns(readRange(file, Math.max(0, size - BRIEF_TAIL_BYTES), size), BRIEF_PROMPTS);
+    if (!opening && !turns.prompts.length && !turns.reply) return false;
+    const stdout = await runHaiku(buildBriefPrompt({ ...turns, opening }), this.namingAbort.signal);
+    const brief = stdout ? parseBriefReply(stdout) : undefined;
+    if (!brief || !this.store.get(id)) return false;
+    this.store.update(id, { brief, briefAt: new Date().toISOString(), briefTranscript: file, briefActivityAt: new Date(activityAt).toISOString() });
+    return true;
+  }
+
+  private briefPanel() {
+    const id = this.selected;
+    const target = id ? this.briefing.get(id) : undefined;
+    const record = id ? this.store.get(id) : undefined;
+    if (!id || !target || !record || record.status === 'done') return null;
+    if (briefIsCurrent(record, target.file, target.activityAt)) return { id, text: record.brief };
+    return this.briefGenerating.has(id) ? { id, pending: true } : null;
+  }
+
+  private dismissBrief(id: string): void {
+    if (!this.briefing.delete(id)) return;
+    this.events.log('brief', { id, action: 'dismissed', via: 'close' });
+    this.store.update(id, { briefDismissedAt: new Date().toISOString() });
+  }
+
+  private endBriefOnSubmit(data: string): void {
+    const id = this.bridge.attached;
+    if (!id || data !== '\r' || !this.briefing.delete(id)) return;
+    this.events.log('brief', { id, action: 'dismissed', via: 'input' });
+    this.store.update(id, { briefDismissedAt: new Date().toISOString() });
+    this.render();
+  }
+
   async offerRestore(memory: vscode.Memento): Promise<void> {
     const mode = vscode.workspace.getConfiguration('claudeSessions').get<string>('restoreOnStartup') ?? 'prompt';
     if (mode === 'never') return;
@@ -724,7 +833,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         const picked = await vscode.window.showQuickPick(
           dormant.map((record) => ({
             label: this.displayName(record.id) ?? 'New session',
-            description: record.status === 'waiting' ? `Waiting${record.statusReason ? `: ${record.statusReason}` : ''}` : 'Active',
+            description: 'Active',
             id: record.id,
           })),
           { canPickMany: true, placeHolder: 'Sessions to restore' },
@@ -734,7 +843,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         chosen = dormant.filter((record) => ids.has(record.id));
       }
     }
-    for (const record of chosen) await this.resume(record.id);
+    for (const record of chosen) await this.resume(record.id, 'restore');
     await this.refresh();
   }
 
@@ -744,12 +853,12 @@ export class SessionsView implements vscode.WebviewViewProvider {
       const action = windDownAction(record, previous.get(record.id), this.stateOf(record.id), now);
       const due = pauseDue(record, now);
       if (action === 'reactivate') {
-        await this.actions.setStatus(record.id, 'active', false);
+        await this.actions.setStatus(record.id, 'active', undefined, 'activity');
       } else if (due) {
-        await this.actions.setStatus(record.id, 'active', false);
-        if (!this.running.has(record.id)) await this.resume(record.id);
+        await this.actions.setStatus(record.id, 'active', undefined, 'pauseDue');
+        if (!this.running.has(record.id)) await this.resume(record.id, 'pauseDue');
       } else if (action === 'close') {
-        await this.actions.setStatus(record.id, 'done', false);
+        await this.actions.setStatus(record.id, 'done', undefined, 'windDown');
         this.running.delete(record.id);
       }
     }
@@ -763,6 +872,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   rename(id: string, rawName: string): void {
     const name = rawName.trim().replace(/\s+/g, ' ') || undefined;
+    this.events.log('rename', { id });
     this.actions.setName(id, name);
     this.labelled.delete(id);
     if (name) this.pendingRenames.set(id, name);
@@ -812,7 +922,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         this.bridge.detach();
         this.shownTranscript = undefined;
         this.refresh().then(() => {
-          if (this.selected) this.select(this.selected);
+          if (this.selected) this.select(this.selected, 'restore');
         });
         break;
       case 'newSession':
@@ -822,20 +932,24 @@ export class SessionsView implements vscode.WebviewViewProvider {
         this.showNewSessionMenu();
         break;
       case 'select':
-        this.select(message.id);
+        this.select(message.id, message.via);
         break;
       case 'resume':
-        if (message.id === this.selected) this.open(message.id);
+        if (message.id !== this.selected) break;
+        this.events.log('doneResume', { id: message.id });
+        this.open(message.id);
         break;
       case 'input':
         this.noteInterrupt(message.data);
         this.reactivateOnSubmit(message.data);
+        this.endBriefOnSubmit(message.data);
         this.bridge.write(message.data);
         break;
       case 'resize':
         this.bridge.resize(message.cols, message.rows);
         break;
       case 'openLink':
+        this.events.log('linkOpen', { via: 'link' });
         this.openWeb(message.url);
         break;
       case 'openLinks':
@@ -868,6 +982,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'openOrchaFile':
         this.openOrchaFile(message.file);
         break;
+      case 'dismissBrief':
+        this.dismissBrief(message.id);
+        break;
     }
   }
 
@@ -878,6 +995,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private async openLinks(id: string): Promise<void> {
     const record = this.store.get(id);
     const links = record ? linksOf(record).filter(isWebUrl) : [];
+    if (links.length) this.events.log('linkOpen', { id, via: 'source' });
     if (links.length <= 1) {
       if (links[0]) this.openWeb(links[0]);
       return;
@@ -958,7 +1076,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
         named: name !== undefined,
         type: record.type,
         status: record.status,
-        statusReason: record.statusReason,
         windDownUntil: record.windDownUntil,
         pausedUntil: record.pausedUntil,
         statusChangedAt: record.statusChangedAt,
@@ -974,7 +1091,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     });
     const count = rows.filter((row) => row.needsYou).length;
     this.view.badge = count ? { value: count, tooltip: `${count} Claude session${count === 1 ? ' needs' : 's need'} you` } : undefined;
-    this.view.webview.postMessage({ type: 'state', rows, orcha: this.orchaPanel(), terminal: this.terminalSettings() });
+    this.view.webview.postMessage({ type: 'state', rows, orcha: this.orchaPanel(), brief: this.briefPanel(), terminal: this.terminalSettings() });
   }
 
   private terminalSettings() {
@@ -1053,6 +1170,11 @@ export class SessionsView implements vscode.WebviewViewProvider {
         <button id="orcha-toggle" class="icon-button" aria-label="Expand orcha item"><svg class="chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 6l4 4 4-4"/></svg></button>
       </div>
       <div id="orcha-body" class="orcha-body"></div>
+    </header>
+    <header id="brief" class="brief" hidden>
+      <svg class="brief-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>
+      <div id="brief-body" class="brief-body"></div>
+      <button id="brief-close" class="icon-button" title="Dismiss" aria-label="Dismiss the brief"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 2l6 6M8 2l-6 6"/></svg></button>
     </header>
     <div class="terminal-wrap">
       <div id="terminal" class="terminal"></div>

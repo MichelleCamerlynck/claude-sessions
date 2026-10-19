@@ -3,7 +3,6 @@ const vscode = acquireVsCodeApi();
 const GROUPS = [
   { status: 'active', label: 'Active' },
   { status: 'hold', label: 'On hold', collapsed: true },
-  { status: 'waiting', label: 'Waiting' },
   { status: 'windingDown', label: 'Winding down' },
   { status: 'paused', label: 'Paused', collapsed: true },
   { status: 'done', label: 'Done', collapsed: true },
@@ -24,7 +23,6 @@ const STATE_TEXT = {
 const ICONS = {
   notes: 'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3 M5.5 8.5h5 M5.5 11h3.5',
   hold: 'M6 4v8 M10 4v8',
-  waiting: 'M3 3.5h10v7H7.5l-3 2.5v-2.5H3z M6 7h.01 M8 7h.01 M10 7h.01',
   paused: 'M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11 M8 5v3l2 1.5',
   windingDown: 'M4.5 2.5h7 M4.5 13.5h7 M5 2.5c0 3 6 3 6 5.5s-6 2.5-6 5.5 M11 2.5c0 3-6 3-6 5.5',
   done: 'M3 8.5l3.2 3L13 4.5',
@@ -48,6 +46,7 @@ let notesFor = null;
 let focusNotesFor = null;
 let notesCollapsed = saved.notesCollapsed ?? false;
 let orcha = null;
+let brief = null;
 let orchaCollapsed = saved.orchaCollapsed ?? true;
 let listWidth = saved.listWidth ?? 260;
 let listHidden = saved.listHidden ?? false;
@@ -260,10 +259,6 @@ function meta(row) {
   if (row.status === 'paused' && row.pausedUntil) return row.running ? backAt(row.pausedUntil) : `${backAt(row.pausedUntil)} · dormant`;
   if (!row.running) return 'Dormant · click to resume';
   if (row.stale && row.activityAt) return `Idle ${formatIdle(row.activityAt)} · wind down?`;
-  if (row.status === 'waiting') {
-    const waited = row.statusChangedAt ? ` · ${formatIdle(row.statusChangedAt)}` : '';
-    return row.statusReason ? [`On: ${row.statusReason}`, waited] : ['Waiting', waited];
-  }
   if (row.status === 'windingDown' && row.windDownUntil) {
     return `Closes in ${formatRemaining(Date.parse(row.windDownUntil) - Date.now())} if untouched`;
   }
@@ -297,9 +292,6 @@ function hoverActions(row) {
     row.status === 'paused'
       ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
       : ['paused', 'Pause: back in Active at a set time', (button) => openPauseMenu(row, button)],
-    row.status === 'waiting'
-      ? ['active', 'Back to active', () => post({ type: 'setStatus', id: row.id, status: 'active' })]
-      : ['waiting', 'Waiting on someone or something', () => post({ type: 'setStatus', id: row.id, status: 'waiting' })],
     row.status === 'windingDown'
       ? ['done', 'Mark done and stop Claude', () => post({ type: 'setStatus', id: row.id, status: 'done' })]
       : ['windingDown', 'Wind down: closes after a few hours without activity', () => post({ type: 'setStatus', id: row.id, status: 'windingDown' })],
@@ -422,7 +414,7 @@ function openNotes(id) {
   focusNotesFor = id;
   const row = rows.find((candidate) => candidate.id === id);
   if (row?.selected) syncNotes(true);
-  else post({ type: 'select', id });
+  else post({ type: 'select', id, via: 'notes' });
 }
 
 function flushNotes() {
@@ -666,6 +658,23 @@ function syncOrcha() {
   panel.classList.toggle('empty-body', !body.length);
 }
 
+const BRIEF_LABELS = new Set(['About', 'Done', 'Stopped', 'Next']);
+
+function briefLine(line) {
+  const match = /^(\w+):\s*(.*)$/.exec(line);
+  if (!match || !BRIEF_LABELS.has(match[1])) return el('div', 'brief-line', line);
+  return orchaField(match[1], match[2]);
+}
+
+function syncBrief() {
+  const panel = document.getElementById('brief');
+  const shown = brief && rows.some((row) => row.selected && row.id === brief.id);
+  panel.hidden = !shown;
+  if (!shown) return;
+  const body = brief.pending ? [el('div', 'brief-pending', 'Catching up on this session…')] : brief.text.split('\n').map(briefLine);
+  document.getElementById('brief-body').replaceChildren(...body);
+}
+
 function startRename(id) {
   const row = rows.find((candidate) => candidate.id === id);
   const nameNode = document.querySelector(`.row[data-id="${id}"] .name`);
@@ -798,7 +807,7 @@ function dropTarget(event, row) {
 }
 
 function refusesDrop(status) {
-  return status === 'paused' || (status === 'done' && rows.find((candidate) => candidate.id === dragging)?.status === 'done');
+  return status === 'paused' || ((status === 'done' || status === 'windingDown') && rows.find((candidate) => candidate.id === dragging)?.status === status);
 }
 
 function makeDraggable(node, row) {
@@ -818,7 +827,7 @@ function makeDraggable(node, row) {
     if (!dragging || dragging === row.id || refusesDrop(row.status)) return;
     event.preventDefault();
     clearDropMarks();
-    if (row.status === 'done') document.querySelector('.group[data-status="done"]')?.classList.add('drop-into');
+    if (row.status === 'done' || row.status === 'windingDown') document.querySelector(`.group[data-status="${row.status}"]`)?.classList.add('drop-into');
     else node.classList.add(dropTarget(event, row).after ? 'drop-after' : 'drop-before');
   });
   node.addEventListener('drop', (event) => {
@@ -893,7 +902,7 @@ function renderRow(row) {
   node.appendChild(text);
   node.appendChild(hoverActions(row));
 
-  const select = () => post({ type: 'select', id: row.id });
+  const select = () => post({ type: 'select', id: row.id, via: 'click' });
   node.addEventListener('click', select);
   node.addEventListener('keydown', (event) => {
     if (event.target !== node) return;
@@ -911,6 +920,7 @@ function shownGroups() {
   return GROUPS.flatMap((group) => {
     const members = visible.filter((row) => row.status === group.status);
     if (group.status === 'done') members.sort((a, b) => b.statusChangedAt.localeCompare(a.statusChangedAt));
+    if (group.status === 'windingDown') members.sort((a, b) => (b.windDownUntil ?? '').localeCompare(a.windDownUntil ?? ''));
     if (group.status === 'paused') members.sort((a, b) => (a.pausedUntil ?? '').localeCompare(b.pausedUntil ?? ''));
     if (!members.length && searching) return [];
     return [{ group, members, folded: collapsed[group.status] && !searching }];
@@ -963,7 +973,7 @@ function advanceFrom(id) {
   const ids = openSessionIds();
   const index = ids.indexOf(id);
   const next = index === -1 ? undefined : ids[index + 1] ?? ids[index - 1];
-  if (next) post({ type: 'select', id: next });
+  if (next) post({ type: 'select', id: next, via: 'advance' });
 }
 
 function cycleSession(step) {
@@ -971,7 +981,7 @@ function cycleSession(step) {
   if (!ids.length) return;
   const index = ids.indexOf(rows.find((row) => row.selected)?.id);
   const next = index === -1 ? (step > 0 ? 0 : ids.length - 1) : (index + step + ids.length) % ids.length;
-  if (next !== index) post({ type: 'select', id: ids[next] });
+  if (next !== index) post({ type: 'select', id: ids[next], via: 'cycle' });
 }
 
 function render() {
@@ -999,6 +1009,7 @@ function render() {
 
   syncPlaceholder();
   syncOrcha();
+  syncBrief();
   syncNotes();
 }
 
@@ -1008,11 +1019,12 @@ window.addEventListener('message', (event) => {
     case 'state': {
       ensureTerminal(message.terminal);
       terminalFont = message.terminal;
-      const json = JSON.stringify([message.rows, message.orcha]);
+      const json = JSON.stringify([message.rows, message.orcha, message.brief]);
       if (json === lastRowsJson) break;
       lastRowsJson = json;
       rows = message.rows;
       orcha = message.orcha;
+      brief = message.brief;
       render();
       sendSize();
       break;
@@ -1132,6 +1144,13 @@ document.getElementById('orcha-toggle').addEventListener('click', () => {
   syncOrcha();
   term?.focus();
 });
+document.getElementById('brief-close').addEventListener('click', () => {
+  if (brief) post({ type: 'dismissBrief', id: brief.id });
+  brief = null;
+  syncBrief();
+  sendSize();
+  term?.focus();
+});
 document.getElementById('notes-source').addEventListener('click', () => {
   const selected = rows.find((row) => row.selected);
   if (selected?.links.length) post({ type: 'openLinks', id: selected.id });
@@ -1149,7 +1168,7 @@ document.addEventListener('keydown', (event) => {
   closeTypeMenu();
 });
 setInterval(() => {
-  if (rows.some((row) => ['windingDown', 'waiting', 'done', 'paused'].includes(row.status))) render();
+  if (rows.some((row) => ['windingDown', 'done', 'paused'].includes(row.status))) render();
 }, 60000);
 
 render();

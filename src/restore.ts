@@ -3,7 +3,7 @@ interface Restorable {
   status: string;
 }
 
-const RESTORED_STATUSES = new Set(['active', 'waiting']);
+const RESTORED_STATUSES = new Set(['active']);
 
 export function sessionsToRestore<T extends Restorable>(records: T[], running: Set<string>): T[] {
   return records.filter((record) => RESTORED_STATUSES.has(record.status) && !running.has(record.id));
