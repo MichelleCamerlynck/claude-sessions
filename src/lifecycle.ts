@@ -35,22 +35,6 @@ export function interruptsTurn(keystroke: string, state: LiveState | undefined):
   return INTERRUPT_KEYS.has(keystroke) && (state === 'working' || state === 'blocked');
 }
 
-export type PauseChoice = '1h' | '1d' | '1w' | 'monday';
-
-export function nextMondayMorning(now: Date): Date {
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ((8 - now.getDay()) % 7), 8, 30);
-  if (monday.getTime() <= now.getTime()) monday.setDate(monday.getDate() + 7);
-  return monday;
-}
-
-export function pauseUntil(choice: PauseChoice, now: Date): Date {
-  if (choice === 'monday') return nextMondayMorning(now);
-  if (choice === '1h') return new Date(now.getTime() + 3600_000);
-  const until = new Date(now);
-  until.setDate(until.getDate() + (choice === '1d' ? 1 : 7));
-  return until;
-}
-
 export function pauseDue(record: { status: string; pausedUntil?: string }, now: number): boolean {
   return record.status === 'paused' && record.pausedUntil !== undefined && Date.parse(record.pausedUntil) <= now;
 }

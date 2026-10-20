@@ -358,10 +358,37 @@ footer {
 .menu-item:hover, .menu-item:focus { background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground)); color: var(--vscode-menu-selectionForeground, inherit); outline: none; }
 .menu-item.current .menu-label { font-weight: 600; }
 .menu-item .badge { cursor: inherit; }
-.menu-custom { display: flex; flex-direction: column; gap: 6px; padding: 4px; }
-.menu-datetime {
-  padding: 3px 6px;
+.menu-hint {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.menu-item:hover .menu-hint, .menu-item:focus .menu-hint { color: inherit; opacity: 0.8; }
+.pause-panel { display: flex; flex-direction: column; gap: 6px; width: 236px; padding: 2px 4px 4px; }
+.pause-head { display: flex; align-items: center; gap: 4px; margin-left: -2px; font-size: 13px; font-weight: 600; }
+.menu-back {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
   border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+.menu-back:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2)); }
+.pause-label { margin-top: 2px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+.pause-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.pause-chips .chip { height: 22px; padding: 0 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.pause-chips .chip:hover:not(.on) { background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2)); }
+.pause-input {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 10px;
   border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
@@ -369,7 +396,10 @@ footer {
   font-size: 12px;
   color-scheme: light dark;
 }
-.menu-datetime.invalid { border-color: var(--vscode-inputValidation-errorBorder, #be1100); }
+.pause-input.on { border-color: var(--vscode-foreground); }
+.pause-preview { margin-top: 2px; font-size: 12px; color: var(--vscode-descriptionForeground); }
+.pause-preview.invalid { color: var(--vscode-errorForeground, #f48771); }
+.pause-panel button:focus-visible, .pause-input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 .menu-confirm {
   height: 24px;
   border: 0;
@@ -379,7 +409,8 @@ footer {
   cursor: pointer;
   font-size: 12px;
 }
-.menu-confirm:hover { background: var(--vscode-button-hoverBackground); }
+.menu-confirm:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+.menu-confirm:disabled { opacity: 0.5; cursor: default; }
 
 .notes {
   margin: 8px;
@@ -537,3 +568,25 @@ footer {
 .brief-line { grid-column: 1 / -1; line-height: 1.5; overflow-wrap: anywhere; }
 .brief-pending { grid-column: 1 / -1; line-height: 1.5; font-style: italic; color: var(--vscode-descriptionForeground); }
 #brief-close { flex-shrink: 0; }
+.topic-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.topic-chip {
+  align-self: flex-start;
+  max-width: 100%;
+  border: 0;
+  padding: 0 8px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.topic-chip:hover { opacity: 0.85; }
+.topic .orcha-value { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topic-suggest { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 11px; color: var(--vscode-descriptionForeground); }
+.topic-suggest-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topic-suggest .orcha-link { flex-shrink: 0; font-size: 11px; }

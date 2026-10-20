@@ -140,6 +140,16 @@
         "category": "Claude Sessions"
       },
       {
+        "command": "claudeSessions.linkTopic",
+        "title": "Link to Topic\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.unlinkTopic",
+        "title": "Unlink Topic",
+        "category": "Claude Sessions"
+      },
+      {
         "command": "claudeSessions.newSessionForOrcha",
         "title": "New Session for an Orcha Item\u2026",
         "category": "Claude Sessions"
@@ -239,6 +249,16 @@
           "group": "2_mark@2"
         },
         {
+          "command": "claudeSessions.linkTopic",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session' && plannerTopics",
+          "group": "2_mark@3"
+        },
+        {
+          "command": "claudeSessions.unlinkTopic",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session' && plannerTopics && topicLinked",
+          "group": "2_mark@4"
+        },
+        {
           "command": "claudeSessions.copyId",
           "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
           "group": "3_misc@1"
@@ -326,6 +346,14 @@
         },
         {
           "command": "claudeSessions.type.none",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.linkTopic",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.unlinkTopic",
           "when": "false"
         }
       ]

@@ -47,6 +47,8 @@ let focusNotesFor = null;
 let notesCollapsed = saved.notesCollapsed ?? false;
 let orcha = null;
 let brief = null;
+let topic = null;
+let topicsAvailable = false;
 let orchaCollapsed = saved.orchaCollapsed ?? true;
 let listWidth = saved.listWidth ?? 260;
 let listHidden = saved.listHidden ?? false;
@@ -320,69 +322,171 @@ function openTypeMenu(row, anchor) {
   }));
 }
 
+function addDays(date, days, hours = 0, minutes = 0) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, hours, minutes);
+}
+
+function nextMondayMorning(now) {
+  const monday = addDays(now, (8 - now.getDay()) % 7, 8, 30);
+  if (monday <= now) monday.setDate(monday.getDate() + 7);
+  return monday;
+}
+
 const PAUSE_OPTIONS = [
-  ['1h', '1 hour'],
-  ['1d', '1 day'],
-  ['1w', '1 week'],
-  ['monday', 'Until Monday 08:30'],
+  ['In 30 mins', (now) => new Date(now.getTime() + 30 * 60000)],
+  ['In 1 hour', (now) => new Date(now.getTime() + 60 * 60000)],
+  ['In 3 hours', (now) => new Date(now.getTime() + 180 * 60000)],
+  ['Tomorrow at 08:30', (now) => addDays(now, 1, 8, 30)],
+  ['Monday at 08:30', nextMondayMorning],
 ];
 
-function openPauseMenu(row, anchor) {
-  openMenu(anchor, PAUSE_OPTIONS.map(([until, label]) => {
-    const item = el('button', 'menu-item');
-    item.appendChild(el('span', 'menu-label', label));
-    return [item, () => post({ type: 'pause', id: row.id, until })];
-  }));
-  const custom = el('button', 'menu-item');
-  custom.appendChild(el('span', 'menu-label', 'Custom time…'));
-  custom.addEventListener('click', (event) => {
-    event.stopPropagation();
-    showCustomPause(row);
-  });
-  document.getElementById('type-menu').appendChild(custom);
-}
+const PAUSE_TIMES = ['08:30', '13:00', '17:00'];
 
 function pad(value) {
   return String(value).padStart(2, '0');
 }
 
-function toLocalInputValue(date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+function clockTime(date) {
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function showCustomPause(row) {
+function dateValue(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function weekday(date) {
+  return date.toLocaleDateString(undefined, { weekday: 'short' });
+}
+
+function pauseHint(date, now) {
+  return date.toDateString() === now.toDateString() ? clockTime(date) : `${weekday(date)} ${clockTime(date)}`;
+}
+
+function openPauseMenu(row, anchor) {
   const now = new Date();
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8, 30);
-  const input = el('input', 'menu-datetime');
-  input.type = 'datetime-local';
-  input.min = toLocalInputValue(new Date(now.getTime() + 60000));
-  input.value = toLocalInputValue(tomorrow);
-  const confirm = () => {
-    const at = new Date(input.value).getTime();
-    if (!input.value || !(at > Date.now())) {
-      input.classList.add('invalid');
-      input.title = 'Pick a time in the future';
-      input.focus();
-      return;
-    }
-    closeTypeMenu();
-    post({ type: 'pause', id: row.id, at: new Date(at).toISOString() });
-  };
-  input.addEventListener('input', () => {
-    input.classList.remove('invalid');
-    input.title = '';
+  openMenu(anchor, PAUSE_OPTIONS.map(([label, resolve]) => {
+    const item = el('button', 'menu-item');
+    item.append(el('span', 'menu-label', label), el('span', 'menu-hint', pauseHint(resolve(now), now)));
+    return [item, () => post({ type: 'pause', id: row.id, at: resolve(new Date()).toISOString() })];
+  }));
+  const custom = el('button', 'menu-item');
+  custom.appendChild(el('span', 'menu-label', 'Custom…'));
+  custom.addEventListener('click', (event) => {
+    event.stopPropagation();
+    showCustomPause(row, anchor);
   });
-  input.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter') return;
+  document.getElementById('type-menu').appendChild(custom);
+}
+
+function pauseDays(now) {
+  const days = [['Today', dateValue(now)], ['Tomorrow', dateValue(addDays(now, 1))]];
+  const mondayOffset = (8 - now.getDay()) % 7 || 7;
+  for (let offset = 2; offset <= mondayOffset; offset++) {
+    const day = addDays(now, offset);
+    if (![0, 6].includes(day.getDay())) days.push([weekday(day), dateValue(day)]);
+  }
+  return days;
+}
+
+function showCustomPause(row, anchor) {
+  const menu = document.getElementById('type-menu');
+  const origin = { left: menu.style.left, top: menu.style.top };
+  const now = new Date();
+  const pick = { day: dateValue(addDays(now, 1)), time: '08:30' };
+
+  const dayInput = el('input', 'pause-input');
+  dayInput.type = 'date';
+  dayInput.min = dateValue(now);
+  dayInput.value = pick.day;
+  dayInput.setAttribute('aria-label', 'Other day');
+  const timeInput = el('input', 'pause-input');
+  timeInput.type = 'time';
+  timeInput.value = pick.time;
+  timeInput.setAttribute('aria-label', 'Other time');
+  const preview = el('div', 'pause-preview');
+  preview.setAttribute('aria-live', 'polite');
+  const button = el('button', 'menu-confirm', 'Pause');
+
+  const resumeAt = () => {
+    if (!pick.day || !pick.time) return null;
+    const [year, month, day] = pick.day.split('-').map(Number);
+    const [hours, minutes] = pick.time.split(':').map(Number);
+    return new Date(year, month - 1, day, hours, minutes);
+  };
+  const chipsFor = (field, input, options) => options.map(([label, value]) => {
+    const chip = el('button', 'chip', label);
+    chip.dataset.value = value;
+    chip.addEventListener('click', () => {
+      pick[field] = value;
+      input.value = value;
+      update();
+    });
+    return chip;
+  });
+  const dayChips = chipsFor('day', dayInput, pauseDays(now));
+  const timeChips = chipsFor('time', timeInput, PAUSE_TIMES.map((time) => [time, time]));
+  const update = () => {
+    for (const [chips, input, value] of [[dayChips, dayInput, pick.day], [timeChips, timeInput, pick.time]]) {
+      for (const chip of chips) {
+        chip.classList.toggle('on', chip.dataset.value === value);
+        chip.setAttribute('aria-pressed', String(chip.dataset.value === value));
+      }
+      input.classList.toggle('on', !chips.some((chip) => chip.dataset.value === value));
+    }
+    const at = resumeAt();
+    const valid = at !== null && at.getTime() > Date.now();
+    preview.textContent = !at
+      ? 'Pick a day and a time'
+      : valid
+        ? `Back ${weekday(at)} ${at.getDate()} ${at.toLocaleDateString(undefined, { month: 'short' })}, ${clockTime(at)}`
+        : 'That time has already passed';
+    preview.classList.toggle('invalid', !valid);
+    button.disabled = !valid;
+    return valid ? at : null;
+  };
+  dayInput.addEventListener('input', () => {
+    pick.day = dayInput.value;
+    update();
+  });
+  timeInput.addEventListener('input', () => {
+    pick.time = timeInput.value;
+    update();
+  });
+  const confirm = () => {
+    const at = update();
+    if (!at) return;
+    closeTypeMenu();
+    post({ type: 'pause', id: row.id, at: at.toISOString() });
+  };
+  button.addEventListener('click', confirm);
+
+  const back = el('button', 'menu-back', '‹');
+  back.title = 'Back';
+  back.setAttribute('aria-label', 'Back to presets');
+  back.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openPauseMenu(row, anchor);
+    Object.assign(menu.style, origin);
+  });
+  const head = el('div', 'pause-head');
+  head.append(back, el('span', null, 'Pause until'));
+  const dayRow = el('div', 'pause-chips');
+  dayRow.append(...dayChips, dayInput);
+  const timeRow = el('div', 'pause-chips');
+  timeRow.append(...timeChips, timeInput);
+  const panel = el('div', 'pause-panel');
+  panel.append(head, el('div', 'pause-label', 'Day'), dayRow, el('div', 'pause-label', 'Time'), timeRow, preview, button);
+  panel.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.target === back || event.target.classList?.contains('chip')) return;
     event.preventDefault();
     confirm();
   });
-  const button = el('button', 'menu-confirm', 'Pause');
-  button.addEventListener('click', confirm);
-  const panel = el('div', 'menu-custom');
-  panel.append(input, button);
-  document.getElementById('type-menu').replaceChildren(panel);
-  input.focus();
+  update();
+  menu.replaceChildren(panel);
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - rect.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(rect.top, window.innerHeight - rect.height - 4))}px`;
+  button.focus();
 }
 
 function openMenu(anchor, entries) {
@@ -675,6 +779,16 @@ function syncBrief() {
   document.getElementById('brief-body').replaceChildren(...body);
 }
 
+function syncTopic() {
+  const panel = document.getElementById('topic');
+  const shown = Boolean(topic) && rows.some((row) => row.selected);
+  panel.hidden = !shown;
+  if (!shown) return;
+  document.getElementById('topic-chip').textContent = topic.name;
+  const entries = topic.entries.map((entry) => orchaField(entry.kind, entry.text));
+  document.getElementById('topic-entries').replaceChildren(...(entries.length ? entries : [el('div', 'brief-pending', 'No history yet.')]));
+}
+
 function startRename(id) {
   const row = rows.find((candidate) => candidate.id === id);
   const nameNode = document.querySelector(`.row[data-id="${id}"] .name`);
@@ -857,7 +971,13 @@ function renderRow(row) {
   const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}${row.needsYou ? ' needs-you' : ''}${row.stale ? ' stale' : ''}`);
   node.setAttribute('role', 'button');
   node.tabIndex = 0;
-  node.dataset.vscodeContext = JSON.stringify({ webviewSection: 'session', sessionId: row.id, preventDefaultContextMenuItems: true });
+  node.dataset.vscodeContext = JSON.stringify({
+    webviewSection: 'session',
+    sessionId: row.id,
+    plannerTopics: topicsAvailable,
+    topicLinked: row.topicLinked,
+    preventDefaultContextMenuItems: true,
+  });
   if (row.summary) node.title = summaryTooltip(row);
   node.appendChild(el('i', `dot ${dotClass(row)}`));
 
@@ -890,6 +1010,7 @@ function renderRow(row) {
   });
   text.appendChild(name);
   text.appendChild(metaElement(meta(row)));
+  if (row.topicSuggestion) text.appendChild(topicSuggestion(row));
   if (row.status === 'windingDown' && row.windDownUntil && row.statusChangedAt) {
     const total = Date.parse(row.windDownUntil) - Date.parse(row.statusChangedAt);
     const left = Date.parse(row.windDownUntil) - Date.now();
@@ -912,6 +1033,35 @@ function renderRow(row) {
   node.dataset.id = row.id;
   makeDraggable(node, row);
   return node;
+}
+
+function suggestionButton(label, title, onClick) {
+  const button = el('button', 'orcha-link', label);
+  button.title = title;
+  button.addEventListener('mousedown', (event) => event.preventDefault());
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    onClick();
+  });
+  button.addEventListener('dblclick', (event) => event.stopPropagation());
+  return button;
+}
+
+function topicSuggestion(row) {
+  const { topicId, name } = row.topicSuggestion;
+  const line = el('div', 'topic-suggest');
+  const question = el('span', 'topic-suggest-text');
+  question.append('Part of ', el('b', '', name), '?');
+  question.title = `Part of ${name}?`;
+  line.append(
+    question,
+    suggestionButton('Link', `Link this session to ${name}`, () => post({ type: 'linkTopic', id: row.id, topicId })),
+    el('span', 'orcha-sep', '·'),
+    suggestionButton('Other topic…', 'Pick another planner topic', () => post({ type: 'pickTopic', id: row.id })),
+    el('span', 'orcha-sep', '·'),
+    suggestionButton('✕', 'Not this topic', () => post({ type: 'dismissTopicSuggestion', id: row.id, topicId })),
+  );
+  return line;
 }
 
 function shownGroups() {
@@ -1009,6 +1159,7 @@ function render() {
 
   syncPlaceholder();
   syncOrcha();
+  syncTopic();
   syncBrief();
   syncNotes();
 }
@@ -1019,12 +1170,14 @@ window.addEventListener('message', (event) => {
     case 'state': {
       ensureTerminal(message.terminal);
       terminalFont = message.terminal;
-      const json = JSON.stringify([message.rows, message.orcha, message.brief]);
+      const json = JSON.stringify([message.rows, message.orcha, message.brief, message.topic, message.topicsAvailable]);
       if (json === lastRowsJson) break;
       lastRowsJson = json;
       rows = message.rows;
       orcha = message.orcha;
       brief = message.brief;
+      topic = message.topic;
+      topicsAvailable = message.topicsAvailable;
       render();
       sendSize();
       break;
@@ -1144,6 +1297,7 @@ document.getElementById('orcha-toggle').addEventListener('click', () => {
   syncOrcha();
   term?.focus();
 });
+document.getElementById('topic-chip').addEventListener('click', () => post({ type: 'openTopic' }));
 document.getElementById('brief-close').addEventListener('click', () => {
   if (brief) post({ type: 'dismissBrief', id: brief.id });
   brief = null;

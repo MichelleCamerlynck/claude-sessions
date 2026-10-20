@@ -133,6 +133,8 @@ export function activate(context: vscode.ExtensionContext): void {
     onSession('claudeSessions.stop', (id) => view.actions.stop(id)),
     onSession('claudeSessions.delete', (id) => view.actions.delete(id)),
     onSession('claudeSessions.pickType', (id) => view.pickType(id)),
+    onSession('claudeSessions.linkTopic', (id) => view.pickTopic(id, 'picker')),
+    onSession('claudeSessions.unlinkTopic', (id) => view.unlinkTopic(id)),
     ...statuses.map((status) => onSession(`claudeSessions.status.${status}`, (id) => view.setStatus(id, status))),
     ...types.map(([key, type]) => onSession(`claudeSessions.type.${key}`, (id) => view.actions.setType(id, type))),
   );
@@ -148,12 +150,21 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeSessions.newSessionInWorktree', () =>
       start(defaultFolder(), { worktree: true }),
     ),
-    vscode.commands.registerCommand('claudeSessions.newSessionWithPrompt', async (args?: { prompt?: string; name?: string }) => {
+    vscode.commands.registerCommand('claudeSessions.newSessionWithPrompt', async (args?: { prompt?: string; name?: string; topicId?: string }) => {
       const prompt = args?.prompt ?? (await vscode.window.showInputBox({ prompt: 'First prompt for Claude' }));
       if (!prompt) return undefined;
-      const extras = args?.name ? { name: args.name, nameSetAt: new Date().toISOString() } : {};
-      return start(defaultFolder(), { prompt }, extras, 'planner-prompt');
+      const topicId = typeof args?.topicId === 'string' && args.topicId ? args.topicId : undefined;
+      const extras = {
+        ...(args?.name ? { name: args.name, nameSetAt: new Date().toISOString() } : {}),
+        ...(topicId ? { topicId } : {}),
+      };
+      const id = await start(defaultFolder(), { prompt }, extras, 'planner-prompt');
+      if (id && topicId) events.log('topicLink', { id, topicId, via: 'planner' });
+      return id;
     }),
+    vscode.commands.registerCommand('claudeSessions.sessionsForTopic', (args?: { topicId?: string }) =>
+      args?.topicId ? view.sessionsForTopic(args.topicId) : [],
+    ),
     vscode.commands.registerCommand('claudeSessions.open', async (args?: { sessionId?: string }) => {
       if (!args?.sessionId || !store.get(args.sessionId)) return false;
       await vscode.commands.executeCommand(`${SessionsView.id}.focus`);
@@ -220,6 +231,7 @@ export function activate(context: vscode.ExtensionContext): void {
     await start(path.resolve(root, '..', '..'), { name, prompt: `/orcha ${slug}` }, {
       type: 'issue',
       orchaSlug: slug,
+      orchaVia: 'created',
       name,
       nameSetAt: new Date().toISOString(),
     }, 'orcha');

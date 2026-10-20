@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { typeChange } from './autoType';
 import { resumeId } from './claudeCommand';
-import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
+import { OrchaVia, SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { EventLog } from './eventLog';
 import { removeLive } from './liveState';
 import { Tmux } from './tmux';
@@ -42,10 +42,10 @@ export class SessionActions {
     this.store.update(id, { type, typeInferred: false });
   }
 
-  linkOrcha(id: string, slug: string): void {
+  linkOrcha(id: string, slug: string, via?: OrchaVia): void {
     const record = this.store.get(id);
     if (!record) return;
-    this.store.update(id, { orchaSlug: slug, ...typeChange({ ...record, orchaSlug: slug }, undefined) });
+    this.store.update(id, { orchaSlug: slug, orchaVia: via, ...typeChange({ ...record, orchaSlug: slug }, undefined) });
   }
 
   saveNotes(id: string, notes: string): void {

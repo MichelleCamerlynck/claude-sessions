@@ -7,7 +7,7 @@ import { EventLog } from './eventLog';
 import { AttentionInput, isStale, needsAttention, nextNeedingAttention } from './attention';
 import { resolveFileRef } from './fileLinks';
 import { isWebUrl, linkKind, linkLabel, linksOf, mergeLinks } from './links';
-import { effectiveState, pauseDue, interruptsTurn, PauseChoice, pauseUntil, windDownAction } from './lifecycle';
+import { effectiveState, pauseDue, interruptsTurn, windDownAction } from './lifecycle';
 import { claudeSessionChange, Live, readLive } from './liveState';
 import { claudeCommand, resumeId } from './claudeCommand';
 import { autoName, autoNameChange, newestTitle, pickDisplayName } from './naming';
@@ -16,6 +16,20 @@ import { buildNamingPrompt, createdSinceNaming, NamingReply, parseNamingReply, r
 import { runHaiku } from './haiku';
 import { BRIEF_PROMPTS, briefIsCurrent, buildBriefPrompt, parseBriefReply, shouldBrief } from './brief';
 import { buildSummaryPrompt, parseSummaryReply, settledSinceLastPoll, SUMMARY_PROMPTS, summaryDecision } from './summarizer';
+import { Planner } from './planner';
+import {
+  buildGapFillPrompt,
+  explicitOrchaSlug,
+  gapFillStart,
+  orchaTopic,
+  orchaTopicLinkStale,
+  parseGapFillReply,
+  suggestTopic,
+  Topic,
+  topicDetailStale,
+  TopicSummary,
+  Turn,
+} from './topics';
 import {
   collectOrchaMentions,
   emptyOrchaMentions,
@@ -60,7 +74,7 @@ type ViewMessage =
   | { type: 'openLink'; url: string }
   | { type: 'openLinks'; id: string }
   | { type: 'setStatus'; id: string; status: SessionStatus }
-  | { type: 'pause'; id: string; until?: PauseChoice; at?: string }
+  | { type: 'pause'; id: string; at: string }
   | { type: 'setType'; id: string; value: SessionType | null }
   | { type: 'saveNotes'; id: string; notes: string }
   | { type: 'rename'; id: string; name: string }
@@ -68,7 +82,11 @@ type ViewMessage =
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
   | { type: 'openFile'; text: string }
   | { type: 'openOrchaFile'; file: string }
-  | { type: 'dismissBrief'; id: string };
+  | { type: 'dismissBrief'; id: string }
+  | { type: 'linkTopic'; id: string; topicId: string }
+  | { type: 'pickTopic'; id: string }
+  | { type: 'dismissTopicSuggestion'; id: string; topicId: string }
+  | { type: 'openTopic' };
 
 function isTyped(record: SessionRecord): boolean {
   return record.type !== null || record.typeInferred !== undefined;
@@ -130,12 +148,26 @@ const LINKS_TAIL_BYTES = 1024 * 1024;
 const NAMING_MAX_BYTES = 4 * 1024 * 1024;
 const SUMMARY_TAIL_BYTES = 512 * 1024;
 const MAX_SUMMARIES = 2;
+const MAX_HAIKU = 3;
 const BRIEF_ACTIVITY_BYTES = 256 * 1024;
 const BRIEF_HEAD_BYTES = 256 * 1024;
 const BRIEF_TAIL_BYTES = 1024 * 1024;
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
 const TRANSCRIPT_MESSAGES = 300;
 const FOLDER_LINK_REPAIR_KEY = 'orchaFolderLinksRepaired';
+const TOPICS_TTL_MS = 60_000;
+const GAP_FILL_MAX_BYTES = 1024 * 1024;
+const GAP_FILL_MESSAGES = 200;
+const HEADER_ENTRIES = 2;
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function describeTopic(topic: TopicSummary): string {
+  const days = topic.days.length ? `${plural(topic.days.length, 'day', 'days')}, last ${topic.days.at(-1)}` : 'not planned';
+  return `${days} · ${plural(topic.entryCount, 'entry', 'entries')}`;
+}
 
 export class SessionsView implements vscode.WebviewViewProvider {
   static readonly id = 'claudeSessions.sessions';
@@ -162,6 +194,15 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private readonly briefing = new Map<string, { file: string; activityAt: number }>();
   private readonly briefGenerating = new Set<string>();
   private readonly briefFailures = new Map<string, string>();
+  private readonly planner = new Planner();
+  private topics?: TopicSummary[];
+  private topicsFetchedAt = 0;
+  private topicsLoading = false;
+  private topicDetail?: { topicId: string; topic?: Topic };
+  private readonly gapFillDue = new Set<string>();
+  private readonly gapFilling = new Map<string, string>();
+  private readonly gapFillAttempts = new Map<string, string>();
+  private readonly gapFillFailures = new Map<string, string>();
   private shownTranscript?: { id: string; file?: string; size?: number };
   private refreshQueued?: NodeJS.Timeout;
   private readonly pendingRenames = new Map<string, string>();
@@ -224,6 +265,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.events.log('select', { id, via });
     this.store.update(id, { seenAt: new Date().toISOString() });
     this.summaryDue.add(id);
+    this.topicDetail = undefined;
     await this.refresh();
     this.considerBrief(id);
     this.render();
@@ -293,14 +335,23 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.watchTranscripts();
     this.autoLabel();
     this.backfillLinks().catch(() => undefined);
+    if (this.selected && this.briefing.has(this.selected)) this.considerBrief(this.selected);
     this.nameWithClaude();
     this.summarize(previous);
+    this.loadTopics();
+    this.dropStaleOrchaTopics();
+    this.gapFill(previous);
     this.markSelectedSeen();
     await this.applyLifecycle(previous);
     this.flushRenames();
     await this.refreshOrcha();
     this.syncTranscript();
+    this.syncTopicDetail();
     this.render();
+  }
+
+  private haikuFull(): boolean {
+    return Number(this.naming) + this.summarizing.size + this.briefGenerating.size + this.gapFilling.size >= MAX_HAIKU;
   }
 
   private syncTranscript(): void {
@@ -368,11 +419,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const link = () => {
       const mention = mentionedOrchaSlug(scan.mentions, this.orchaItems);
       const record = this.store.get(id);
-      if (!mention || !record || mention.slug === record.orchaSlug) return;
+      const command = mention?.source === 'command';
+      if (mention && !command && record?.orchaVia) return;
+      if (!mention || !record || (mention.slug === record.orchaSlug && (!command || record.orchaVia))) return;
       const write =
-        mention.source === 'command' ||
+        command ||
         (!linkedOrchaItem(this.orchaItems, record.orchaSlug, undefined) && !linkedOrchaItem(this.orchaItems, undefined, this.displayName(id)));
-      if (write) this.actions.linkOrcha(id, mention.slug);
+      if (write) this.actions.linkOrcha(id, mention.slug, command ? 'command' : undefined);
     };
     if (scan.offset === size) return link();
     this.orchaScanning = true;
@@ -406,7 +459,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       const latest = this.store.get(record.id);
       if (named || supportsOrchaLink(mentions, slug, this.orchaItems) || latest?.orchaSlug !== slug) continue;
       this.events.log('repairUnlink', { id: record.id, slug, typeReset: Boolean(latest.typeInferred) });
-      this.store.update(record.id, { orchaSlug: undefined, ...(latest.typeInferred ? { type: null, typeInferred: undefined } : {}) });
+      this.store.update(record.id, { orchaSlug: undefined, orchaVia: undefined, ...(latest.typeInferred ? { type: null, typeInferred: undefined } : {}) });
       this.labelled.delete(record.id);
     }
     await memory.update(FOLDER_LINK_REPAIR_KEY, true);
@@ -479,10 +532,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
     else await this.actions.setStatus(id, status);
   }
 
-  private async pause(id: string, until?: PauseChoice, at?: string): Promise<void> {
-    const now = new Date();
-    const resumeAt = at === undefined ? until && pauseUntil(until, now) : new Date(Date.parse(at));
-    if (!resumeAt || !(resumeAt.getTime() > now.getTime())) return;
+  private async pause(id: string, at: string): Promise<void> {
+    const resumeAt = new Date(Date.parse(at));
+    if (!(resumeAt.getTime() > Date.now())) return;
     await this.actions.setStatus(id, 'paused', resumeAt.toISOString());
   }
 
@@ -649,7 +701,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
   private nameWithClaude(): void {
-    if (this.naming) return;
+    if (this.naming || this.haikuFull()) return;
     for (const id of this.running) {
       const record = this.store.get(id);
       if (this.claudeNamed.has(id) || !record || !wantsClaudeName(record) || this.renamedInClaude.has(id)) continue;
@@ -710,7 +762,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       if (settledSinceLastPoll(previous.has(id), previous.get(id), this.stateOf(id))) this.summaryDue.add(id);
     }
     for (const id of this.summaryDue) {
-      if (this.summarizing.size >= MAX_SUMMARIES) return;
+      if (this.summarizing.size >= MAX_SUMMARIES || this.haikuFull()) return;
       const state = this.stateOf(id);
       if (this.summarizing.has(id) || state === 'working' || state === 'background' || state === 'blocked') continue;
       const record = this.store.get(id);
@@ -761,7 +813,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     }
     const key = `${target.file}|${target.activityAt}`;
     if (briefIsCurrent(record, target.file, target.activityAt) || this.briefGenerating.has(id) || this.briefFailures.get(id) === key) return;
-    if (this.briefGenerating.size >= MAX_SUMMARIES) return;
+    if (this.briefGenerating.size >= MAX_SUMMARIES || this.haikuFull()) return;
     this.briefGenerating.add(id);
     this.writeBrief(id, target.file, target.activityAt)
       .catch(() => false)
@@ -808,6 +860,216 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.events.log('brief', { id, action: 'dismissed', via: 'input' });
     this.store.update(id, { briefDismissedAt: new Date().toISOString() });
     this.render();
+  }
+
+  private loadTopics(force = false): void {
+    if (this.topicsLoading || (!force && Date.now() - this.topicsFetchedAt < TOPICS_TTL_MS)) return;
+    this.topicsLoading = true;
+    this.topicsFetchedAt = Date.now();
+    this.planner
+      .topics()
+      .then((topics) => {
+        this.topics = topics;
+        this.linkOrchaTopics();
+        this.refreshStaleTopicDetail();
+        this.render();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.topicsLoading = false;
+      });
+  }
+
+  private refreshStaleTopicDetail(): void {
+    const topic = this.topicDetail?.topic;
+    const summary = topic && this.topics?.find((candidate) => candidate.id === topic.id);
+    if (summary && topicDetailStale(summary, topic)) this.syncTopicDetail(true);
+  }
+
+  private linkOrchaTopics(): void {
+    if (!this.topics) return;
+    for (const record of this.store.all()) {
+      if (record.topicId || record.topicUnlinked) continue;
+      const slug = explicitOrchaSlug(record);
+      const topic = orchaTopic(slug, this.topics);
+      if (topic) this.linkTopic(record.id, topic.id, 'orcha', slug);
+    }
+  }
+
+  private dropStaleOrchaTopics(): void {
+    for (const record of this.store.all()) {
+      if (!orchaTopicLinkStale(record)) continue;
+      this.store.update(record.id, { topicId: undefined, topicViaOrchaSlug: undefined });
+      this.events.log('topicUnlink', { id: record.id, topicId: record.topicId, via: 'orchaChange' });
+      if (record.id === this.selected) this.topicDetail = undefined;
+    }
+  }
+
+  private linkTopic(id: string, topicId: string, via: string, viaOrchaSlug?: string): void {
+    if (!this.store.get(id)) return;
+    this.store.update(id, {
+      topicId,
+      topicViaOrchaSlug: viaOrchaSlug,
+      topicUnlinked: undefined,
+      topicSuggestDismissed: undefined,
+      topicGapFillTranscript: undefined,
+      topicGapFillOffset: undefined,
+    });
+    this.events.log('topicLink', { id, topicId, via });
+    if (id === this.selected) this.topicDetail = undefined;
+  }
+
+  private async linkTopicByHand(id: string, topicId: string, via: string, topics = this.topics): Promise<void> {
+    const record = this.store.get(id);
+    const slug = record && explicitOrchaSlug(record);
+    const summary = topics?.find((topic) => topic.id === topicId);
+    this.linkTopic(id, topicId, via);
+    if (slug && summary && !summary.orchaSlug && !topics?.some((topic) => topic.orchaSlug === slug)) await this.planner.updateTopic(topicId, { orchaSlug: slug });
+    this.loadTopics(true);
+  }
+
+  async pickTopic(id: string, via: string): Promise<void> {
+    const record = this.store.get(id);
+    const topics = record && (await this.planner.topics());
+    if (!record || !topics) return;
+    const newName = record.orchaSlug ?? this.displayName(id);
+    const items = [
+      ...(newName ? [{ label: '$(add) New topic from this session’s name', description: newName, topicId: undefined }] : []),
+      ...topics.map((topic) => ({
+        label: topic.id === record.topicId ? `$(check) ${topic.name}` : topic.name,
+        description: describeTopic(topic),
+        topicId: topic.id,
+      })),
+    ];
+    const picked = await vscode.window.showQuickPick(items, { placeHolder: 'Link this session to a planner topic', matchOnDescription: true });
+    if (!picked || picked.topicId === record.topicId) return;
+    if (picked.topicId) return this.linkTopicByHand(id, picked.topicId, via, topics);
+    const topicId = newName && (await this.planner.createTopic(newName));
+    if (!topicId) return;
+    const slug = explicitOrchaSlug(record);
+    if (slug && !topics.some((topic) => topic.orchaSlug === slug)) await this.planner.updateTopic(topicId, { orchaSlug: slug });
+    this.linkTopic(id, topicId, via);
+    this.loadTopics(true);
+  }
+
+  unlinkTopic(id: string): void {
+    const topicId = this.store.get(id)?.topicId;
+    if (!topicId) return;
+    this.store.update(id, { topicId: undefined, topicViaOrchaSlug: undefined, topicUnlinked: true });
+    this.events.log('topicUnlink', { id, topicId });
+  }
+
+  private dismissTopicSuggestion(id: string, topicId: string): void {
+    if (!this.store.get(id)) return;
+    this.store.update(id, { topicSuggestDismissed: topicId });
+    this.events.log('topicSuggestDismiss', { id, topicId });
+  }
+
+  sessionsForTopic(topicId: string): { id: string; name: string; status: SessionStatus }[] {
+    return this.store
+      .all()
+      .filter((record) => record.topicId === topicId)
+      .map((record) => ({ id: record.id, name: this.displayName(record.id) ?? 'New session', status: record.status }));
+  }
+
+  private topicSuggestion(record: SessionRecord, name: string | undefined, links: string[]): { topicId: string; name: string } | undefined {
+    if (!this.topics || record.topicId || record.status === 'done') return undefined;
+    const guessed = explicitOrchaSlug(record) ? undefined : orchaTopic(record.orchaSlug, this.topics);
+    const topic = guessed ?? suggestTopic({ name, links }, this.topics);
+    return topic && topic.id !== record.topicSuggestDismissed ? { topicId: topic.id, name: topic.name } : undefined;
+  }
+
+  private syncTopicDetail(force = false): void {
+    const topicId = this.selected ? this.store.get(this.selected)?.topicId : undefined;
+    if (!topicId) {
+      this.topicDetail = undefined;
+      return;
+    }
+    if (!force && this.topicDetail?.topicId === topicId) return;
+    const detail: { topicId: string; topic?: Topic } = { topicId, topic: this.topicDetail?.topicId === topicId ? this.topicDetail.topic : undefined };
+    this.topicDetail = detail;
+    this.planner.topic(topicId).then((topic) => {
+      if (this.topicDetail !== detail) return;
+      detail.topic = topic;
+      this.render();
+    });
+  }
+
+  private topicPanel() {
+    const topic = this.topicDetail?.topic;
+    const record = this.selected ? this.store.get(this.selected) : undefined;
+    if (!topic || !this.topics || record?.topicId !== topic.id) return null;
+    const entries = [...topic.entries]
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .slice(-HEADER_ENTRIES)
+      .map((entry) => ({ kind: entry.kind, text: entry.text, link: entry.link }));
+    return { name: topic.name, entries };
+  }
+
+  private gapFill(previous: Map<string, Live['state'] | undefined>): void {
+    for (const id of this.running) {
+      if (this.store.get(id)?.topicId && settledSinceLastPoll(previous.has(id), previous.get(id), this.stateOf(id))) this.gapFillDue.add(id);
+    }
+    if (!this.topics) return;
+    for (const id of this.gapFillDue) {
+      if (this.gapFilling.size >= MAX_SUMMARIES || this.haikuFull()) return;
+      const state = this.stateOf(id);
+      if (this.gapFilling.has(id) || state === 'working' || state === 'background' || state === 'blocked') continue;
+      const record = this.store.get(id);
+      const topicId = record?.topicId;
+      const file = this.live.get(id)?.transcriptPath;
+      const size = file ? sizeOf(file) : undefined;
+      if (!record || !topicId || !file || size === undefined) {
+        this.gapFillDue.delete(id);
+        continue;
+      }
+      if ([...this.gapFilling.values()].includes(topicId)) continue;
+      const start = gapFillStart(record, file, size, GAP_FILL_MAX_BYTES);
+      const key = `${topicId}|${file}|${start}|${size}`;
+      const decision =
+        this.gapFillFailures.get(id) === key
+          ? 'skip'
+          : summaryDecision(
+              { file, size, summaryTranscript: record.topicGapFillTranscript, summarySize: record.topicGapFillOffset, lastAttemptAt: this.gapFillAttempts.get(id) },
+              Date.now(),
+            );
+      if (decision === 'wait') continue;
+      this.gapFillDue.delete(id);
+      if (decision === 'skip') continue;
+      this.gapFillAttempts.set(id, new Date().toISOString());
+      this.gapFilling.set(id, topicId);
+      this.fillTopicGaps(id, topicId, file, start, size)
+        .catch(() => false)
+        .then((filled) => {
+          if (!filled) this.gapFillFailures.set(id, key);
+        })
+        .finally(() => this.gapFilling.delete(id));
+    }
+  }
+
+  private async fillTopicGaps(id: string, topicId: string, file: string, start: number, size: number): Promise<boolean> {
+    const raw = readRange(file, start, size);
+    const complete = raw.slice(0, raw.lastIndexOf('\n') + 1);
+    const end = start + Buffer.byteLength(complete);
+    const turns = transcriptView(complete, false, GAP_FILL_MESSAGES).messages.filter((message): message is Turn => message.kind !== 'tool');
+    const done = () => this.store.update(id, { topicGapFillTranscript: file, topicGapFillOffset: end });
+    if (!turns.length) {
+      done();
+      return true;
+    }
+    const topic = await this.planner.topic(topicId);
+    if (!topic) return false;
+    const stdout = await runHaiku(buildGapFillPrompt(topic.name, topic.entries, turns), this.namingAbort.signal);
+    const milestones = stdout ? parseGapFillReply(stdout) : undefined;
+    if (!milestones) return false;
+    if (this.store.get(id)?.topicId !== topicId) return true;
+    const added = milestones.length ? await this.planner.addEntries(topicId, id, milestones) : 0;
+    if (added === undefined) return false;
+    this.events.log('topicGapFill', { id, topicId, count: added });
+    done();
+    if (id === this.selected) this.syncTopicDetail(true);
+    this.loadTopics(true);
+    return true;
   }
 
   async offerRestore(memory: vscode.Memento): Promise<void> {
@@ -959,7 +1221,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         this.setStatus(message.id, message.status);
         break;
       case 'pause':
-        this.pause(message.id, message.until, message.at);
+        this.pause(message.id, message.at);
         break;
       case 'setType':
         this.actions.setType(message.id, message.value);
@@ -984,6 +1246,18 @@ export class SessionsView implements vscode.WebviewViewProvider {
         break;
       case 'dismissBrief':
         this.dismissBrief(message.id);
+        break;
+      case 'linkTopic':
+        this.linkTopicByHand(message.id, message.topicId, 'chip');
+        break;
+      case 'pickTopic':
+        this.pickTopic(message.id, 'picker');
+        break;
+      case 'dismissTopicSuggestion':
+        this.dismissTopicSuggestion(message.id, message.topicId);
+        break;
+      case 'openTopic':
+        this.planner.reveal();
         break;
     }
   }
@@ -1084,6 +1358,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
         linkKind: links[0] && linkKind(links[0]),
         summary: record.summary,
         summaryAt: record.summaryAt,
+        topicLinked: Boolean(record.topicId),
+        topicSuggestion: this.topicSuggestion(record, name, links),
         running: this.running.has(record.id),
         state: this.stateOf(record.id),
         selected: record.id === this.selected,
@@ -1091,7 +1367,15 @@ export class SessionsView implements vscode.WebviewViewProvider {
     });
     const count = rows.filter((row) => row.needsYou).length;
     this.view.badge = count ? { value: count, tooltip: `${count} Claude session${count === 1 ? ' needs' : 's need'} you` } : undefined;
-    this.view.webview.postMessage({ type: 'state', rows, orcha: this.orchaPanel(), brief: this.briefPanel(), terminal: this.terminalSettings() });
+    this.view.webview.postMessage({
+      type: 'state',
+      rows,
+      orcha: this.orchaPanel(),
+      brief: this.briefPanel(),
+      topic: this.topicPanel(),
+      topicsAvailable: Boolean(this.topics),
+      terminal: this.terminalSettings(),
+    });
   }
 
   private terminalSettings() {
@@ -1170,6 +1454,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
         <button id="orcha-toggle" class="icon-button" aria-label="Expand orcha item"><svg class="chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 6l4 4 4-4"/></svg></button>
       </div>
       <div id="orcha-body" class="orcha-body"></div>
+    </header>
+    <header id="topic" class="brief topic" hidden>
+      <svg class="brief-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h10v11l-5-3-5 3z"/></svg>
+      <div class="topic-main">
+        <button id="topic-chip" class="topic-chip" title="Show in the planner"></button>
+        <div id="topic-entries" class="brief-body"></div>
+      </div>
     </header>
     <header id="brief" class="brief" hidden>
       <svg class="brief-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>

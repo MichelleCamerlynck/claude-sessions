@@ -4,6 +4,7 @@ import { reorder } from './ordering';
 
 export type SessionType = 'issue' | 'bug' | 'misc';
 export type SessionStatus = 'active' | 'hold' | 'windingDown' | 'paused' | 'done';
+export type OrchaVia = 'created' | 'command';
 
 export interface SessionRecord {
   version: 1;
@@ -24,6 +25,7 @@ export interface SessionRecord {
   order?: number;
   seenAt?: string;
   orchaSlug?: string;
+  orchaVia?: OrchaVia;
   claudeSessionId?: string;
   sourceUrl?: string;
   links?: string[];
@@ -37,6 +39,12 @@ export interface SessionRecord {
   briefTranscript?: string;
   briefActivityAt?: string;
   briefDismissedAt?: string;
+  topicId?: string;
+  topicUnlinked?: boolean;
+  topicViaOrchaSlug?: string;
+  topicSuggestDismissed?: string;
+  topicGapFillTranscript?: string;
+  topicGapFillOffset?: number;
   [unknownField: string]: unknown;
 }
 
