@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, test } from 'node:test';
-import { Tmux } from '../tmux';
+import { parseTmuxVersion, Tmux, versionMismatch } from '../tmux';
 
 const config = path.join(__dirname, '..', '..', 'media', 'tmux.conf');
 const socket = `claude-sessions-test-${process.pid}`;
@@ -69,4 +69,18 @@ test('respawning a session restarts its command and keeps the session id in the 
   await waitFor(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8') === 's-respawn');
   assert.ok((await tmux.running()).has('s-respawn'));
   await tmux.kill('s-respawn');
+});
+
+test('tmux versions are normalised to the bare version string', () => {
+  assert.equal(parseTmuxVersion('tmux 3.8\n'), '3.8');
+  assert.equal(parseTmuxVersion('3.4\n'), '3.4');
+  assert.equal(parseTmuxVersion('tmux next-3.9'), 'next-3.9');
+  assert.equal(parseTmuxVersion('\n'), undefined);
+});
+
+test('a version mismatch is reported only when both versions are known and differ', () => {
+  assert.deepEqual(versionMismatch('3.4', '3.8'), { server: '3.4', client: '3.8' });
+  assert.equal(versionMismatch('3.8', '3.8'), undefined);
+  assert.equal(versionMismatch(undefined, '3.8'), undefined);
+  assert.equal(versionMismatch('3.4', undefined), undefined);
 });

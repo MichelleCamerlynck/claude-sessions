@@ -13,6 +13,19 @@ function shellRunning(claudeCommand: string): string[] {
   return [shell, '-l', '-i', '-c', `${claudeCommand}; exec ${shell} -l`];
 }
 
+export function parseTmuxVersion(output: string): string | undefined {
+  return output.trim().replace(/^tmux\s+/, '') || undefined;
+}
+
+export interface VersionMismatch {
+  server: string;
+  client: string;
+}
+
+export function versionMismatch(server: string | undefined, client: string | undefined): VersionMismatch | undefined {
+  return server && client && server !== client ? { server, client } : undefined;
+}
+
 export class Tmux {
   constructor(
     private readonly configPath: string,
@@ -75,6 +88,24 @@ export class Tmux {
     } catch {
       return undefined;
     }
+  }
+
+  async serverVersion(): Promise<string | undefined> {
+    try {
+      return parseTmuxVersion(await this.run(['display-message', '-p', '#{version}']));
+    } catch {
+      return undefined;
+    }
+  }
+
+  clientVersion(): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      execFile('tmux', ['-V'], { env: tmuxEnv() }, (error, stdout) => resolve(error ? undefined : parseTmuxVersion(stdout)));
+    });
+  }
+
+  async killServer(): Promise<void> {
+    await this.run(['kill-server']).catch(() => undefined);
   }
 
   async kill(sessionId: string): Promise<void> {

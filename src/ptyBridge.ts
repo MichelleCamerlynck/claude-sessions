@@ -35,7 +35,7 @@ export class PtyBridge {
   constructor(
     private readonly tmux: Tmux,
     private readonly onOutput: (data: string) => void,
-    private readonly onDetached: (sessionId: string) => void,
+    private readonly onDetached: (sessionId: string, attachedMs: number) => void,
   ) {}
 
   get attached(): string | undefined {
@@ -51,6 +51,7 @@ export class PtyBridge {
       cwd: process.env.HOME || '/',
       env: tmuxEnv(),
     });
+    const attachedAt = Date.now();
     this.pty = pty;
     this.attachedId = sessionId;
     pty.onData((data) => {
@@ -60,7 +61,7 @@ export class PtyBridge {
       if (this.pty !== pty) return;
       this.pty = undefined;
       this.attachedId = undefined;
-      this.onDetached(sessionId);
+      this.onDetached(sessionId, Date.now() - attachedAt);
     });
   }
 

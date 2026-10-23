@@ -61,7 +61,7 @@ import {
 } from './transcripts';
 import { PtyBridge } from './ptyBridge';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
-import { Tmux } from './tmux';
+import { Tmux, versionMismatch } from './tmux';
 
 type ViewMessage =
   | { type: 'ready' }
@@ -138,6 +138,8 @@ function itemStamps(root: string): string {
 }
 
 const POLL_MS = 2000;
+const TMUX_VERSION_CHECK_MS = 60_000;
+const FAILED_ATTACH_MS = 2000;
 const EMPTY_ROOTS_TTL_MS = 30_000;
 const LABEL_HEAD_BYTES = 128 * 1024;
 const REACTIVATED_BY_INPUT = new Set<SessionStatus>(['done', 'hold', 'windingDown', 'paused']);
@@ -216,6 +218,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private readonly orchaScans = new Map<string, { offset: number; mentions: OrchaMentions }>();
   private orchaScanning = false;
   private readonly disposables: vscode.Disposable[];
+  private tmuxVersionCheckedAt = 0;
+  private tmuxVersionChecking = false;
+  private restarting = false;
+  private tmuxMismatchWarned?: string;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -230,7 +236,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.bridge = new PtyBridge(
       tmux,
       (data) => this.view?.webview.postMessage({ type: 'output', data }),
-      () => this.refresh(),
+      (_id, attachedMs) => {
+        if (attachedMs < FAILED_ATTACH_MS) this.checkTmuxVersion(true);
+        this.refresh();
+      },
     );
     store.onDidChange(() => {
       if (this.selected && !store.get(this.selected)) this.deselect();
@@ -283,7 +292,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (this.opening.has(id)) return;
     this.opening.add(id);
     try {
-      if (!this.running.has(id)) {
+      if (!this.running.has(id) && !this.restarting) {
         await this.resume(id);
         await this.refresh();
       }
@@ -320,6 +329,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   async refresh(): Promise<void> {
     const previous = new Map([...this.running].map((id) => [id, this.stateOf(id)]));
     this.running = await this.tmux.running();
+    this.checkTmuxVersion();
     const previousLive = this.live;
     const previouslyFrozen = this.frozenLive;
     this.frozenLive = new Set();
@@ -348,6 +358,68 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.syncTranscript();
     this.syncTopicDetail();
     this.render();
+  }
+
+  private async checkTmuxVersion(force = false): Promise<void> {
+    if (this.tmuxVersionChecking || (!force && Date.now() - this.tmuxVersionCheckedAt < TMUX_VERSION_CHECK_MS)) return;
+    this.tmuxVersionChecking = true;
+    this.tmuxVersionCheckedAt = Date.now();
+    let mismatch: ReturnType<typeof versionMismatch>;
+    try {
+      mismatch = versionMismatch(await this.tmux.serverVersion(), await this.tmux.clientVersion());
+      const key = mismatch && `${mismatch.server}->${mismatch.client}`;
+      if (!mismatch || (key === this.tmuxMismatchWarned && !force)) {
+        this.tmuxMismatchWarned = key;
+        return;
+      }
+      this.tmuxMismatchWarned = key;
+    } finally {
+      this.tmuxVersionChecking = false;
+    }
+    const { server, client } = mismatch;
+    this.events.log('tmux-mismatch', { ...mismatch });
+    void vscode.window
+      .showWarningMessage(
+        `tmux was upgraded (server ${server}, installed ${client}). Sessions can't be opened until the tmux server restarts. Running Claude turns will be cut off.`,
+        'Restart sessions',
+      )
+      .then((choice) => (choice === 'Restart sessions' ? this.restartTmux(server, client) : undefined))
+      .then(undefined, (error) => vscode.window.showErrorMessage(`tmux restart failed: ${(error as Error).message}`));
+  }
+
+  private async restartTmux(server: string, client: string): Promise<void> {
+    if (this.restarting) return;
+    this.restarting = true;
+    try {
+      const selected = this.selected;
+      const wasRunning = new Set(this.running);
+      this.bridge.detach();
+      await this.tmux.killServer();
+      this.running = new Set();
+      if (!(await this.serverStopped())) {
+        vscode.window.showErrorMessage('tmux restart failed: the old tmux server is still running.');
+        return;
+      }
+      const active = this.store.all().filter((record) => wasRunning.has(record.id));
+      this.events.log('tmux-restart', { server, client, sessions: active.length });
+      for (const record of active) await this.resume(record.id, 'tmux-restart');
+      this.tmuxMismatchWarned = undefined;
+      await this.refresh();
+      if (selected && this.selected === selected) {
+        this.view?.webview.postMessage({ type: 'reset' });
+        await this.open(selected);
+      }
+    } finally {
+      this.restarting = false;
+    }
+  }
+
+  private async serverStopped(): Promise<boolean> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if ((await this.tmux.serverVersion()) === undefined) return true;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return false;
   }
 
   private haikuFull(): boolean {
@@ -1118,7 +1190,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         await this.actions.setStatus(record.id, 'active', undefined, 'activity');
       } else if (due) {
         await this.actions.setStatus(record.id, 'active', undefined, 'pauseDue');
-        if (!this.running.has(record.id)) await this.resume(record.id, 'pauseDue');
+        if (!this.running.has(record.id) && !this.restarting) await this.resume(record.id, 'pauseDue');
       } else if (action === 'close') {
         await this.actions.setStatus(record.id, 'done', undefined, 'windDown');
         this.running.delete(record.id);
