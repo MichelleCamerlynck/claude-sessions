@@ -78,7 +78,7 @@ type ViewMessage =
   | { type: 'setType'; id: string; value: SessionType | null }
   | { type: 'saveNotes'; id: string; notes: string }
   | { type: 'rename'; id: string; name: string }
-  | { type: 'move'; id: string; beforeId: string | null; status: SessionStatus; group?: string }
+  | { type: 'move'; id: string; beforeId: string | null; status: SessionStatus; group?: string; sessionType?: SessionType }
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
   | { type: 'openFile'; text: string }
   | { type: 'openOrchaFile'; file: string }
@@ -161,6 +161,11 @@ const TOPICS_TTL_MS = 60_000;
 const GAP_FILL_MAX_BYTES = 1024 * 1024;
 const GAP_FILL_MESSAGES = 200;
 const HEADER_ENTRIES = 2;
+
+function groupNameError(text: string): string | undefined {
+  if (!text.trim()) return 'Enter a name';
+  return text.trim().startsWith('type:') ? 'Names starting with type: are reserved' : undefined;
+}
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
@@ -1092,7 +1097,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
   private async askGroupName(prompt: string, value?: string): Promise<string | undefined> {
-    const raw = await vscode.window.showInputBox({ prompt, value, validateInput: (text) => (text.trim() ? undefined : 'Enter a name') });
+    const raw = await vscode.window.showInputBox({ prompt, value, validateInput: groupNameError });
     return raw?.trim().replace(/\s+/g, ' ') || undefined;
   }
 
@@ -1364,7 +1369,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         this.rename(message.id, message.name);
         break;
       case 'move':
-        this.move(message.id, message.beforeId, message.status, message.group);
+        this.move(message.id, message.beforeId, message.status, message.group, message.sessionType);
         break;
       case 'checkLinks':
         this.checkLinks(message.requestId, message.candidates);
@@ -1412,9 +1417,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (picked) this.openWeb(picked.url);
   }
 
-  private move(id: string, beforeId: string | null, status: SessionStatus, group?: string): void {
+  private move(id: string, beforeId: string | null, status: SessionStatus, group?: string, sessionType?: SessionType): void {
     this.store.move(id, beforeId);
     if (group) this.setGroup(id, group, 'drag');
+    if (sessionType) {
+      if (this.store.get(id)?.type !== sessionType) this.actions.setType(id, sessionType);
+      this.removeFromGroup(id);
+    }
     if (this.store.get(id)?.status !== status) this.setStatus(id, status);
   }
 
@@ -1544,7 +1553,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
       <button id="list-hide" class="icon-button" title="Hide the session list" aria-label="Hide the session list"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4l-4 4 4 4"/></svg></button>
     </div>
     <div class="search-wrap"><input id="search" class="search" type="search" placeholder="Search names and notes" aria-label="Search sessions" spellcheck="false"></div>
-    <div id="chips" class="chips"></div>
     <div id="groups"></div>
     <section id="notes" class="notes" hidden>
       <div class="notes-head">

@@ -46,7 +46,6 @@ const GROUP_COLORS = [
 const ANSI = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'];
 
 const saved = vscode.getState() || {};
-let filter = saved.filter ?? null;
 let query = saved.query ?? '';
 let collapsed = { ...Object.fromEntries(GROUPS.map((g) => [g.status, Boolean(g.collapsed)])), ...saved.collapsed };
 let rows = [];
@@ -64,6 +63,7 @@ let listHidden = saved.listHidden ?? false;
 let renaming = null;
 let dragging = null;
 let selectedId = undefined;
+let selectedFold = null;
 let linkRequest = 0;
 let hoveredLink = null;
 const linkCallbacks = new Map();
@@ -109,7 +109,7 @@ let fit;
 let fontKey = '';
 let terminalFont = { fontFamily: 'Menlo, monospace', fontSize: 12, lineHeight: 1 };
 
-const persist = () => vscode.setState({ filter, query, collapsed, notesCollapsed, orchaCollapsed, listWidth, listHidden });
+const persist = () => vscode.setState({ query, collapsed, notesCollapsed, orchaCollapsed, listWidth, listHidden });
 const post = (message) => vscode.postMessage(message);
 
 function el(tag, className, text) {
@@ -829,22 +829,6 @@ function startRename(id) {
   input.select();
 }
 
-function renderChips() {
-  const chips = document.getElementById('chips');
-  const options = [{ key: null, label: 'All' }, ...TYPES];
-  chips.replaceChildren(
-    ...options.map((type) => {
-      const chip = el('button', `chip${filter === type.key ? ' on' : ''}`, type.label);
-      chip.addEventListener('click', () => {
-        filter = type.key;
-        persist();
-        render();
-      });
-      return chip;
-    }),
-  );
-}
-
 function openHyperlink(uri) {
   if (uri.startsWith('file://')) post({ type: 'openFile', text: decodeURIComponent(new URL(uri).pathname) });
   else post({ type: 'openLink', url: uri });
@@ -992,19 +976,31 @@ function groupColor(name) {
   return `var(${variable}, ${fallback})`;
 }
 
+function typeKey(status, type) {
+  return `${status}:type:${type}`;
+}
+
+function typeFolded(status, type) {
+  return Boolean(collapsed[typeKey(status, type)]) && query.trim() === '';
+}
+
 function sectionBlocks(members) {
-  const blocks = [];
+  const groups = [];
   const byName = new Map();
-  for (const row of members) {
-    if (!row.group) blocks.push({ row });
-    else if (byName.has(row.group)) byName.get(row.group).members.push(row);
+  for (const row of members.filter((member) => member.group)) {
+    if (byName.has(row.group)) byName.get(row.group).members.push(row);
     else {
       const block = { name: row.group, members: [row] };
       byName.set(row.group, block);
-      blocks.push(block);
+      groups.push(block);
     }
   }
-  return blocks;
+  const ungrouped = members.filter((member) => !member.group);
+  const folders = TYPES.map((type) => ({ type, members: ungrouped.filter((row) => row.type === type.key) })).filter(
+    (folder) => folder.members.length,
+  );
+  const loose = ungrouped.filter((row) => !TYPES.some((type) => type.key === row.type)).map((row) => ({ row }));
+  return [...groups, ...folders, ...loose];
 }
 
 function mostUrgent(members) {
@@ -1012,7 +1008,7 @@ function mostUrgent(members) {
   return members.reduce((best, row) => (rank(row) < rank(best) ? row : best));
 }
 
-function makeSessionGroupDropTarget(header, status, name, members) {
+function makeFolderDropTarget(header, status, members, fields) {
   const refuses = () => {
     const draggedStatus = rows.find((candidate) => candidate.id === dragging)?.status;
     return !dragging || (draggedStatus !== status && refusesDrop(status));
@@ -1027,7 +1023,7 @@ function makeSessionGroupDropTarget(header, status, name, members) {
     if (refuses()) return;
     event.preventDefault();
     const first = members.find((member) => member.id !== dragging);
-    post({ type: 'move', id: dragging, beforeId: first?.id ?? null, status, group: name });
+    post({ type: 'move', id: dragging, beforeId: first?.id ?? null, status, ...fields });
   });
 }
 
@@ -1052,8 +1048,47 @@ function renderSessionGroup(status, name, members) {
     persist();
     render();
   });
-  makeSessionGroupDropTarget(header, status, name, members);
-  return folded ? [header] : [header, ...members.map(renderRow)];
+  makeFolderDropTarget(header, status, members, { group: name });
+  const card = el('div', 'folder folder-group');
+  card.style.setProperty('--folder-color', groupColor(name));
+  card.append(header);
+  if (!folded) card.append(...members.map(renderRow));
+  return [card];
+}
+
+function renderTypeFolder(status, type, members) {
+  const folded = typeFolded(status, type.key);
+  const header = el('button', `cluster${folded ? ' collapsed' : ''}${members.some((row) => row.needsYou) ? ' needs-you' : ''}`);
+  header.appendChild(svgIcon('M4 6l4 4 4-4', 10, 'chev'));
+  header.appendChild(el('span', `badge ${type.key}`, type.letter));
+  header.appendChild(el('span', 'cluster-name', type.label));
+  header.appendChild(el('span', 'count', String(members.length)));
+  const urgent = mostUrgent(members);
+  const state = el('i', `dot ${dotClass(urgent)}`);
+  state.title = urgent.running ? STATE_TEXT[urgent.state] ?? 'Running' : 'Dormant';
+  header.appendChild(state);
+  header.title = type.label;
+  header.addEventListener('click', () => {
+    const key = typeKey(status, type.key);
+    collapsed[key] = !collapsed[key];
+    persist();
+    render();
+  });
+  makeFolderDropTarget(header, status, members, { sessionType: type.key });
+  const card = el('div', 'folder folder-type');
+  card.append(header);
+  if (!folded) {
+    const nodes = members.map((row) => renderRow(row));
+    for (const node of nodes) node.classList.add('grouped');
+    card.append(...nodes);
+  }
+  return [card];
+}
+
+function renderBlock(status, block) {
+  if (block.row) return [renderRow(block.row)];
+  if (block.type) return renderTypeFolder(status, block.type, block.members);
+  return renderSessionGroup(status, block.name, block.members);
 }
 
 function renderRow(row) {
@@ -1156,7 +1191,7 @@ function topicSuggestion(row) {
 
 function shownGroups() {
   const searching = query.trim() !== '';
-  const visible = rows.filter((row) => (filter === null || row.type === filter) && matchesQuery(row, query));
+  const visible = rows.filter((row) => matchesQuery(row, query));
   return GROUPS.flatMap((group) => {
     const members = visible.filter((row) => row.status === group.status);
     if (group.status === 'done') members.sort((a, b) => b.statusChangedAt.localeCompare(a.statusChangedAt));
@@ -1209,7 +1244,8 @@ function openSessionIds() {
     .flatMap(({ group, members }) =>
       sectionBlocks(members).flatMap((block) => {
         if (block.row) return [block.row.id];
-        return groupFolded(group.status, block.name) ? [] : block.members.map((row) => row.id);
+        const folded = block.type ? typeFolded(group.status, block.type.key) : groupFolded(group.status, block.name);
+        return folded ? [] : block.members.map((row) => row.id);
       }),
     );
 }
@@ -1223,11 +1259,14 @@ function advanceFrom(id) {
 
 function unfoldSelectedGroup() {
   const selected = rows.find((row) => row.selected);
-  if (selected?.id === selectedId) return;
+  const id = selected?.id ?? null;
+  const typed = selected && TYPES.some((type) => type.key === selected.type);
+  const key = !selected ? null : selected.group ? groupKey(selected.status, selected.group) : typed ? typeKey(selected.status, selected.type) : null;
+  if (id === selectedId && key === selectedFold) return;
   const firstSighting = selectedId === undefined;
-  selectedId = selected?.id ?? null;
+  selectedId = id;
+  selectedFold = key;
   if (firstSighting) return;
-  const key = selected?.group && groupKey(selected.status, selected.group);
   if (!key || !collapsed[key]) return;
   collapsed[key] = false;
   persist();
@@ -1243,7 +1282,6 @@ function cycleSession(step) {
 
 function render() {
   if (renaming || dragging) return;
-  renderChips();
   const children = [];
   for (const { group, members, folded } of shownGroups()) {
     const header = el('button', `group${folded ? ' collapsed' : ''}`);
@@ -1259,10 +1297,7 @@ function render() {
     makeGroupDropTarget(header, group, members);
     children.push(header);
     if (folded) continue;
-    for (const block of sectionBlocks(members)) {
-      if (block.row) children.push(renderRow(block.row));
-      else children.push(...renderSessionGroup(group.status, block.name, block.members));
-    }
+    for (const block of sectionBlocks(members)) children.push(...renderBlock(group.status, block));
   }
   if (!children.length) children.push(el('div', 'empty', 'No sessions match your search.'));
   else if (!rows.length) children.push(el('div', 'empty', 'No sessions yet. Start one above.'));
