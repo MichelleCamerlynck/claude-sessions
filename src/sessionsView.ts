@@ -78,7 +78,7 @@ type ViewMessage =
   | { type: 'setType'; id: string; value: SessionType | null }
   | { type: 'saveNotes'; id: string; notes: string }
   | { type: 'rename'; id: string; name: string }
-  | { type: 'move'; id: string; beforeId: string | null; status: SessionStatus }
+  | { type: 'move'; id: string; beforeId: string | null; status: SessionStatus; group?: string }
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
   | { type: 'openFile'; text: string }
   | { type: 'openOrchaFile'; file: string }
@@ -1037,6 +1037,65 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.events.log('topicSuggestDismiss', { id, topicId });
   }
 
+  async pickGroup(id: string): Promise<void> {
+    const record = this.store.get(id);
+    if (!record) return;
+    const names = [...new Set(this.store.all().filter((other) => other.status !== 'done' && other.group).map((other) => other.group!))];
+    const items = [
+      { label: '$(add) New group…', group: undefined },
+      ...names.sort((a, b) => a.localeCompare(b)).map((name) => ({ label: name === record.group ? `$(check) ${name}` : name, group: name })),
+    ];
+    const picked = await vscode.window.showQuickPick(items, { placeHolder: record.group ? 'Move this session to a group' : 'Add this session to a group' });
+    if (!picked) return;
+    const group = picked.group ?? (await this.askGroupName('New group name'));
+    if (group) this.setGroup(id, group, 'picker');
+  }
+
+  removeFromGroup(id: string): void {
+    const group = this.store.get(id)?.group;
+    if (!group) return;
+    this.store.update(id, { group: undefined });
+    this.events.log('groupLeave', { id, group });
+  }
+
+  async renameGroup(from: string): Promise<void> {
+    const to = await this.askGroupName('Rename group', from);
+    if (!to || to === from) return;
+    if (this.store.all().some((record) => record.group === to)) {
+      const answer = await vscode.window.showWarningMessage(
+        `Group "${to}" already exists. The sessions will be merged into it.`,
+        { modal: true },
+        'Merge',
+      );
+      if (answer !== 'Merge') return;
+    }
+    const members = this.groupMembers(from);
+    for (const record of members) this.store.update(record.id, { group: to });
+    this.events.log('groupRename', { from, to, count: members.length });
+  }
+
+  ungroupAll(group: string): void {
+    const members = this.groupMembers(group);
+    for (const record of members) this.store.update(record.id, { group: undefined });
+    this.events.log('groupUngroup', { group, count: members.length });
+  }
+
+  private setGroup(id: string, group: string, via: string): void {
+    const from = this.store.get(id)?.group;
+    if (from === group) return;
+    this.store.update(id, { group });
+    this.events.log('groupJoin', { id, group, ...(from && { from }), via });
+  }
+
+  private groupMembers(group: string): SessionRecord[] {
+    return this.store.all().filter((record) => record.group === group);
+  }
+
+  private async askGroupName(prompt: string, value?: string): Promise<string | undefined> {
+    const raw = await vscode.window.showInputBox({ prompt, value, validateInput: (text) => (text.trim() ? undefined : 'Enter a name') });
+    return raw?.trim().replace(/\s+/g, ' ') || undefined;
+  }
+
   sessionsForTopic(topicId: string): { id: string; name: string; status: SessionStatus }[] {
     return this.store
       .all()
@@ -1305,7 +1364,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         this.rename(message.id, message.name);
         break;
       case 'move':
-        this.move(message.id, message.beforeId, message.status);
+        this.move(message.id, message.beforeId, message.status, message.group);
         break;
       case 'checkLinks':
         this.checkLinks(message.requestId, message.candidates);
@@ -1353,8 +1412,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (picked) this.openWeb(picked.url);
   }
 
-  private move(id: string, beforeId: string | null, status: SessionStatus): void {
+  private move(id: string, beforeId: string | null, status: SessionStatus, group?: string): void {
     this.store.move(id, beforeId);
+    if (group) this.setGroup(id, group, 'drag');
     if (this.store.get(id)?.status !== status) this.setStatus(id, status);
   }
 
@@ -1431,6 +1491,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         summary: record.summary,
         summaryAt: record.summaryAt,
         topicLinked: Boolean(record.topicId),
+        group: record.group,
         topicSuggestion: this.topicSuggestion(record, name, links),
         running: this.running.has(record.id),
         state: this.stateOf(record.id),

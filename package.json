@@ -150,6 +150,26 @@
         "category": "Claude Sessions"
       },
       {
+        "command": "claudeSessions.addToGroup",
+        "title": "Add to Group\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.removeFromGroup",
+        "title": "Remove from Group",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.renameGroup",
+        "title": "Rename Group\u2026",
+        "category": "Claude Sessions"
+      },
+      {
+        "command": "claudeSessions.ungroupAll",
+        "title": "Ungroup All",
+        "category": "Claude Sessions"
+      },
+      {
         "command": "claudeSessions.newSessionForOrcha",
         "title": "New Session for an Orcha Item\u2026",
         "category": "Claude Sessions"
@@ -259,6 +279,26 @@
           "group": "2_mark@4"
         },
         {
+          "command": "claudeSessions.addToGroup",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
+          "group": "2_mark@5"
+        },
+        {
+          "command": "claudeSessions.removeFromGroup",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session' && grouped",
+          "group": "2_mark@6"
+        },
+        {
+          "command": "claudeSessions.renameGroup",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'group'",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "claudeSessions.ungroupAll",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'group'",
+          "group": "1_edit@2"
+        },
+        {
           "command": "claudeSessions.copyId",
           "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
           "group": "3_misc@1"
@@ -354,6 +394,22 @@
         },
         {
           "command": "claudeSessions.unlinkTopic",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.addToGroup",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.removeFromGroup",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.renameGroup",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.ungroupAll",
           "when": "false"
         }
       ]

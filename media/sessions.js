@@ -34,6 +34,15 @@ const SOURCE_ICONS = {
   notion: 'M3.5 2.5h9v11h-9z M6 11V5l4 6V5',
   link: 'M7 9a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.5.5 M9 7a2.5 2.5 0 0 0-3.5 0l-2 2a2.5 2.5 0 0 0 3.5 3.5l.5-.5',
 };
+const STATE_URGENCY = ['blocked', 'working', 'background', 'interrupted', 'done', 'idle', 'dormant'];
+const GROUP_COLORS = [
+  ['--vscode-charts-blue', '#3794ff'],
+  ['--vscode-charts-green', '#89d185'],
+  ['--vscode-charts-orange', '#d18616'],
+  ['--vscode-charts-purple', '#b180d7'],
+  ['--vscode-charts-red', '#f14c4c'],
+  ['--vscode-charts-yellow', '#cca700'],
+];
 const ANSI = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'];
 
 const saved = vscode.getState() || {};
@@ -54,6 +63,7 @@ let listWidth = saved.listWidth ?? 260;
 let listHidden = saved.listHidden ?? false;
 let renaming = null;
 let dragging = null;
+let selectedId = undefined;
 let linkRequest = 0;
 let hoveredLink = null;
 const linkCallbacks = new Map();
@@ -967,8 +977,87 @@ function makeGroupDropTarget(header, group, members) {
   });
 }
 
+function groupKey(status, name) {
+  return `${status}:${name}`;
+}
+
+function groupFolded(status, name) {
+  return Boolean(collapsed[groupKey(status, name)]) && query.trim() === '';
+}
+
+function groupColor(name) {
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  const [variable, fallback] = GROUP_COLORS[hash % GROUP_COLORS.length];
+  return `var(${variable}, ${fallback})`;
+}
+
+function sectionBlocks(members) {
+  const blocks = [];
+  const byName = new Map();
+  for (const row of members) {
+    if (!row.group) blocks.push({ row });
+    else if (byName.has(row.group)) byName.get(row.group).members.push(row);
+    else {
+      const block = { name: row.group, members: [row] };
+      byName.set(row.group, block);
+      blocks.push(block);
+    }
+  }
+  return blocks;
+}
+
+function mostUrgent(members) {
+  const rank = (row) => STATE_URGENCY.indexOf(dotClass(row));
+  return members.reduce((best, row) => (rank(row) < rank(best) ? row : best));
+}
+
+function makeSessionGroupDropTarget(header, status, name, members) {
+  const refuses = () => {
+    const draggedStatus = rows.find((candidate) => candidate.id === dragging)?.status;
+    return !dragging || (draggedStatus !== status && refusesDrop(status));
+  };
+  header.addEventListener('dragover', (event) => {
+    if (refuses()) return;
+    event.preventDefault();
+    clearDropMarks();
+    header.classList.add('drop-into');
+  });
+  header.addEventListener('drop', (event) => {
+    if (refuses()) return;
+    event.preventDefault();
+    const first = members.find((member) => member.id !== dragging);
+    post({ type: 'move', id: dragging, beforeId: first?.id ?? null, status, group: name });
+  });
+}
+
+function renderSessionGroup(status, name, members) {
+  const folded = groupFolded(status, name);
+  const header = el('button', `cluster${folded ? ' collapsed' : ''}${members.some((row) => row.needsYou) ? ' needs-you' : ''}`);
+  header.dataset.vscodeContext = JSON.stringify({ webviewSection: 'group', groupName: name, preventDefaultContextMenuItems: true });
+  header.appendChild(svgIcon('M4 6l4 4 4-4', 10, 'chev'));
+  const color = el('i', 'cluster-color');
+  color.style.background = groupColor(name);
+  header.appendChild(color);
+  header.appendChild(el('span', 'cluster-name', name));
+  header.appendChild(el('span', 'count', String(members.length)));
+  const urgent = mostUrgent(members);
+  const state = el('i', `dot ${dotClass(urgent)}`);
+  state.title = urgent.running ? STATE_TEXT[urgent.state] ?? 'Running' : 'Dormant';
+  header.appendChild(state);
+  header.title = name;
+  header.addEventListener('click', () => {
+    const key = groupKey(status, name);
+    collapsed[key] = !collapsed[key];
+    persist();
+    render();
+  });
+  makeSessionGroupDropTarget(header, status, name, members);
+  return folded ? [header] : [header, ...members.map(renderRow)];
+}
+
 function renderRow(row) {
-  const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}${row.needsYou ? ' needs-you' : ''}${row.stale ? ' stale' : ''}`);
+  const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}${row.needsYou ? ' needs-you' : ''}${row.stale ? ' stale' : ''}${row.group ? ' grouped' : ''}`);
   node.setAttribute('role', 'button');
   node.tabIndex = 0;
   node.dataset.vscodeContext = JSON.stringify({
@@ -976,6 +1065,7 @@ function renderRow(row) {
     sessionId: row.id,
     plannerTopics: topicsAvailable,
     topicLinked: row.topicLinked,
+    grouped: Boolean(row.group),
     preventDefaultContextMenuItems: true,
   });
   if (row.summary) node.title = summaryTooltip(row);
@@ -1116,7 +1206,12 @@ window.addEventListener(
 function openSessionIds() {
   return shownGroups()
     .filter(({ group, folded }) => group.status !== 'done' && group.status !== 'paused' && !folded)
-    .flatMap(({ members }) => members.map((row) => row.id));
+    .flatMap(({ group, members }) =>
+      sectionBlocks(members).flatMap((block) => {
+        if (block.row) return [block.row.id];
+        return groupFolded(group.status, block.name) ? [] : block.members.map((row) => row.id);
+      }),
+    );
 }
 
 function advanceFrom(id) {
@@ -1124,6 +1219,18 @@ function advanceFrom(id) {
   const index = ids.indexOf(id);
   const next = index === -1 ? undefined : ids[index + 1] ?? ids[index - 1];
   if (next) post({ type: 'select', id: next, via: 'advance' });
+}
+
+function unfoldSelectedGroup() {
+  const selected = rows.find((row) => row.selected);
+  if (selected?.id === selectedId) return;
+  const firstSighting = selectedId === undefined;
+  selectedId = selected?.id ?? null;
+  if (firstSighting) return;
+  const key = selected?.group && groupKey(selected.status, selected.group);
+  if (!key || !collapsed[key]) return;
+  collapsed[key] = false;
+  persist();
 }
 
 function cycleSession(step) {
@@ -1151,7 +1258,11 @@ function render() {
     });
     makeGroupDropTarget(header, group, members);
     children.push(header);
-    if (!folded) children.push(...members.map(renderRow));
+    if (folded) continue;
+    for (const block of sectionBlocks(members)) {
+      if (block.row) children.push(renderRow(block.row));
+      else children.push(...renderSessionGroup(group.status, block.name, block.members));
+    }
   }
   if (!children.length) children.push(el('div', 'empty', 'No sessions match your search.'));
   else if (!rows.length) children.push(el('div', 'empty', 'No sessions yet. Start one above.'));
@@ -1178,6 +1289,7 @@ window.addEventListener('message', (event) => {
       brief = message.brief;
       topic = message.topic;
       topicsAvailable = message.topicsAvailable;
+      unfoldSelectedGroup();
       render();
       sendSize();
       break;

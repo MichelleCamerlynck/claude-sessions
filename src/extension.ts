@@ -122,6 +122,18 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showErrorMessage(`Claude Sessions: ${(error as Error).message}`);
       }
     });
+  const onGroup = (command: string, run: (group: string) => unknown) =>
+    vscode.commands.registerCommand(command, async (context?: { groupName?: string }) => {
+      const group = context?.groupName;
+      log.info(`${command} for ${group ?? 'no group'}`);
+      if (!group) return;
+      try {
+        await run(group);
+      } catch (error) {
+        log.error(`${command} failed: ${(error as Error).stack ?? error}`);
+        vscode.window.showErrorMessage(`Claude Sessions: ${(error as Error).message}`);
+      }
+    });
   const statuses: SessionStatus[] = ['active', 'hold', 'windingDown', 'done'];
   const types: [string, SessionType | null][] = [['issue', 'issue'], ['bug', 'bug'], ['misc', 'misc'], ['none', null]];
 
@@ -135,6 +147,10 @@ export function activate(context: vscode.ExtensionContext): void {
     onSession('claudeSessions.pickType', (id) => view.pickType(id)),
     onSession('claudeSessions.linkTopic', (id) => view.pickTopic(id, 'picker')),
     onSession('claudeSessions.unlinkTopic', (id) => view.unlinkTopic(id)),
+    onSession('claudeSessions.addToGroup', (id) => view.pickGroup(id)),
+    onSession('claudeSessions.removeFromGroup', (id) => view.removeFromGroup(id)),
+    onGroup('claudeSessions.renameGroup', (group) => view.renameGroup(group)),
+    onGroup('claudeSessions.ungroupAll', (group) => view.ungroupAll(group)),
     ...statuses.map((status) => onSession(`claudeSessions.status.${status}`, (id) => view.setStatus(id, status))),
     ...types.map(([key, type]) => onSession(`claudeSessions.type.${key}`, (id) => view.actions.setType(id, type))),
   );

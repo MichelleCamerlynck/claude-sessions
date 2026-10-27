@@ -45,6 +45,7 @@ export interface SessionRecord {
   topicSuggestDismissed?: string;
   topicGapFillTranscript?: string;
   topicGapFillOffset?: number;
+  group?: string;
   [unknownField: string]: unknown;
 }
 
