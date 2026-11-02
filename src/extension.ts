@@ -142,6 +142,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onSession('claudeSessions.editNotes', (id) => view.openNotes(id)),
     onSession('claudeSessions.copyId', (id) => view.actions.copyId(id)),
     onSession('claudeSessions.reloadClaude', (id) => view.reloadClaude(id)),
+    onSession('claudeSessions.freshOrcha', (id) => freshOrcha(id)),
     onSession('claudeSessions.stop', (id) => view.actions.stop(id)),
     onSession('claudeSessions.delete', (id) => view.actions.delete(id)),
     onSession('claudeSessions.pickType', (id) => view.pickType(id)),
@@ -244,13 +245,46 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!picked) return;
     const { slug, session, root } = picked.item;
     const name = session || slug;
-    await start(path.resolve(root, '..', '..'), { name, prompt: `/orcha ${slug}` }, {
+    await startOrcha(path.resolve(root, '..', '..'), slug, name, {
       type: 'issue',
       orchaSlug: slug,
       orchaVia: 'created',
       name,
       nameSetAt: new Date().toISOString(),
     }, 'orcha');
+  };
+
+  const startOrcha = (cwd: string, slug: string, name: string, extras: Partial<SessionRecord>, source: string) =>
+    start(cwd, { name, prompt: `/orcha ${slug}` }, extras, source);
+
+  const freshOrcha = async (id: string) => {
+    const record = store.get(id);
+    const slug = record?.orchaSlug;
+    if (!record || !slug) return;
+    if (!(await view.confirmIfBusy(id, 'Restart', 'Ends this conversation and starts a fresh Claude session on the same orcha item.'))) return;
+    const extras: Partial<SessionRecord> = {
+      name: record.name ?? slug,
+      nameSetAt: new Date().toISOString(),
+      nameAuto: undefined,
+      type: record.type,
+      typeInferred: record.typeInferred,
+      orchaSlug: slug,
+      orchaVia: record.orchaVia,
+      group: record.group,
+      topicId: record.topicId,
+      topicUnlinked: record.topicUnlinked,
+      topicViaOrchaSlug: record.topicViaOrchaSlug,
+      notes: record.notes,
+      status: record.status,
+      statusChangedAt: record.statusChangedAt,
+      statusReason: record.statusReason,
+      windDownUntil: record.windDownUntil,
+      pausedUntil: record.pausedUntil,
+      order: record.order,
+      sourceUrl: record.sourceUrl,
+    };
+    const newId = await startOrcha(record.cwd, slug, record.name ?? slug, extras, 'fresh-orcha');
+    if (newId) await view.actions.remove(id, 'fresh-orcha');
   };
 
   view.repairFolderLinks(context.globalState).catch(() => undefined);

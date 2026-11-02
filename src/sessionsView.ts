@@ -318,17 +318,20 @@ export class SessionsView implements vscode.WebviewViewProvider {
       await this.select(id);
       return;
     }
-    const state = this.stateOf(id);
-    if (state === 'working' || state === 'background' || state === 'blocked') {
-      const choice = await vscode.window.showWarningMessage(
-        `Reload "${this.displayName(id) ?? 'this session'}" while Claude is busy?`,
-        { modal: true, detail: 'Restarts Claude on the same conversation. The turn in progress is cut off.' },
-        'Reload',
-      );
-      if (choice !== 'Reload') return;
-    }
+    if (!(await this.confirmIfBusy(id, 'Reload', 'Restarts Claude on the same conversation. The turn in progress is cut off.'))) return;
     await this.tmux.respawn(id, record.cwd, claudeCommand(resumeId(record), { resume: true }));
     if (this.selected === id) this.view?.webview.postMessage({ type: 'focusTerminal' });
+  }
+
+  async confirmIfBusy(id: string, action: string, detail: string): Promise<boolean> {
+    const state = this.stateOf(id);
+    if (state !== 'working' && state !== 'background' && state !== 'blocked') return true;
+    const choice = await vscode.window.showWarningMessage(
+      `${action} "${this.displayName(id) ?? 'this session'}" while Claude is busy?`,
+      { modal: true, detail },
+      action,
+    );
+    return choice === action;
   }
 
   async refresh(): Promise<void> {
@@ -1500,6 +1503,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         summary: record.summary,
         summaryAt: record.summaryAt,
         topicLinked: Boolean(record.topicId),
+        orcha: Boolean(record.orchaSlug),
         group: record.group,
         topicSuggestion: this.topicSuggestion(record, name, links),
         running: this.running.has(record.id),

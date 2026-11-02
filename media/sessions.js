@@ -1101,6 +1101,7 @@ function renderRow(row) {
     plannerTopics: topicsAvailable,
     topicLinked: row.topicLinked,
     grouped: Boolean(row.group),
+    orcha: row.orcha,
     preventDefaultContextMenuItems: true,
   });
   if (row.summary) node.title = summaryTooltip(row);

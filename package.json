@@ -80,6 +80,11 @@
         "category": "Claude Sessions"
       },
       {
+        "command": "claudeSessions.freshOrcha",
+        "title": "Fresh orcha session",
+        "category": "Claude Sessions"
+      },
+      {
         "command": "claudeSessions.stop",
         "title": "Stop Claude, Keep Session",
         "category": "Claude Sessions"
@@ -309,6 +314,11 @@
           "group": "3_misc@2"
         },
         {
+          "command": "claudeSessions.freshOrcha",
+          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session' && orcha",
+          "group": "3_misc@3"
+        },
+        {
           "command": "claudeSessions.stop",
           "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
           "group": "4_end@1"
@@ -410,6 +420,10 @@
         },
         {
           "command": "claudeSessions.ungroupAll",
+          "when": "false"
+        },
+        {
+          "command": "claudeSessions.freshOrcha",
           "when": "false"
         }
       ]
