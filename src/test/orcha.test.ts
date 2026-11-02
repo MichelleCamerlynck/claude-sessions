@@ -246,3 +246,25 @@ test('a link is supported by an /orcha command or enough folder mentions of its 
   assert.equal(supportsOrchaLink(mentions([mentioning('2026-09-14-pw-ids', 3)]), 'pw-ids', orchaItems), true);
   assert.equal(supportsOrchaLink(mentions([mentioning('2026-09-14-pw-ids', 2), mentioning('2026-09-20-optima-migration', 30)]), 'pw-ids', orchaItems), false);
 });
+
+const orchaSkill = (args: string, extra: object = {}) =>
+  JSON.stringify({ type: 'assistant', ...extra, message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Skill', input: { skill: 'orcha', args } }] } });
+
+test('an assistant orcha Skill call without a slug links to the first item folder mentioned after it', () => {
+  assert.deepEqual(slugFrom([orchaSkill('start tracked work for https://notion.so/x'), mentioning('2026-09-14-pw-ids', 1), mentioning('2026-09-20-optima-migration', 1)]), {
+    slug: 'pw-ids',
+    source: 'command',
+  });
+});
+
+test('an assistant orcha Skill call whose args start with a known slug links to it', () => {
+  assert.deepEqual(slugFrom([orchaSkill('optima-migration resume the review'), mentioning('2026-09-14-pw-ids', 1)]), { slug: 'optima-migration', source: 'command' });
+});
+
+test('a folder mentioned before the orcha Skill call is not taken as its item', () => {
+  assert.equal(slugFrom([mentioning('2026-09-14-pw-ids', 1), orchaSkill('start tracked work')]), undefined);
+});
+
+test('ignores an orcha Skill call from a sidechain', () => {
+  assert.equal(slugFrom([orchaSkill('start tracked work', { isSidechain: true }), mentioning('2026-09-14-pw-ids', 1)]), undefined);
+});

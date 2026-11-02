@@ -129,10 +129,12 @@ export function linkedOrchaItem<T extends Pick<OrchaItem, 'slug' | 'session'>>(
 export interface OrchaMentions {
   commands: string[];
   folders: Map<string, number>;
+  pendingSkillAt?: number;
 }
 
 export const ORCHA_COMMAND_MARKER = '<command-name>/orcha</command-name>';
 export const ORCHA_FOLDER_MARKER = 'orcha.local/';
+const SKILL_MARKER = '"Skill"';
 
 export function emptyOrchaMentions(): OrchaMentions {
   return { commands: [], folders: new Map() };
@@ -163,9 +165,19 @@ function conversationText(entry: ReturnType<typeof parseEntry>): string[] {
   );
 }
 
+function orchaSkillArgs(entry: ReturnType<typeof parseEntry>): string[] {
+  const content = entry?.type === 'assistant' && !entry.isSidechain && !entry.isMeta ? entry.message?.content : undefined;
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((part) => part?.type === 'tool_use' && part.name === 'Skill' && /^(?:[\w-]+:)?orcha$/.test(String(part.input?.skill ?? '')))
+    .map((part) => String(part.input?.args ?? ''));
+}
+
+const undated = (folder: string) => folder.replace(/^\d{4}-\d{2}-\d{2}-/, '');
+
 function commandSlug(token: string | undefined): string | undefined {
   const name = token && path.basename(token.replace(/\/[^/]+\.md$/, '').replace(/\/+$/, ''));
-  return name ? name.replace(/^\d{4}-\d{2}-\d{2}-/, '') : undefined;
+  return name ? undated(name) : undefined;
 }
 
 export function collectOrchaMentions(line: string, mentions: OrchaMentions): void {
@@ -176,10 +188,22 @@ export function collectOrchaMentions(line: string, mentions: OrchaMentions): voi
       if (slug) mentions.commands.push(slug);
     }
   }
+  if (line.includes(SKILL_MARKER) && line.includes('orcha')) {
+    for (const args of orchaSkillArgs(parseEntry(line))) {
+      // The next folder mention is spliced in before the args token, so a known slug in the args still wins.
+      mentions.pendingSkillAt = mentions.commands.length;
+      const slug = commandSlug(args.trim().split(/\s+/)[0]);
+      if (slug) mentions.commands.push(slug);
+    }
+  }
   if (line.includes(ORCHA_FOLDER_MARKER)) {
     for (const text of conversationText(parseEntry(line))) {
       for (const match of text.matchAll(/orcha\.local\/(\d{4}-\d{2}-\d{2}-[\w-]+)/g)) {
         mentions.folders.set(match[1], (mentions.folders.get(match[1]) ?? 0) + 1);
+        if (mentions.pendingSkillAt !== undefined) {
+          mentions.commands.splice(mentions.pendingSkillAt, 0, undated(match[1]));
+          mentions.pendingSkillAt = undefined;
+        }
       }
     }
   }
@@ -192,8 +216,6 @@ export interface OrchaMention {
   slug: string;
   source: 'command' | 'folder';
 }
-
-const undated = (folder: string) => folder.replace(/^\d{4}-\d{2}-\d{2}-/, '');
 
 export function supportsOrchaLink(mentions: OrchaMentions, slug: string, items: Pick<OrchaItem, 'slug' | 'folder'>[]): boolean {
   const folder = items.find((item) => item.slug === slug)?.folder;
