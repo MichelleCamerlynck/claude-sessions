@@ -754,7 +754,12 @@ function syncOrcha() {
   now.textContent = orcha.current ?? '';
   now.title = orcha.current ?? '';
   const files = orcha.files.map((file) => orchaLink(file.replace(/\.md$/, ''), `Open ${file}`, () => post({ type: 'openOrchaFile', file })));
-  const prs = orcha.prs.map((pr) => orchaLink(prLabel(pr), pr.url, () => post({ type: 'openLink', url: pr.url })));
+  const prs = orcha.prs.flatMap((pr) => {
+    const link = orchaLink(prLabel(pr), pr.url, () => post({ type: 'openLink', url: pr.url }));
+    if (pr.state !== 'draft') return [link];
+    const review = orchaLink('Review', `Review ${pr.url} in Review Desk`, () => post({ type: 'reviewPr', url: pr.url }));
+    return [link, review];
+  });
   const links = [];
   for (const group of [files, prs].filter((items) => items.length)) {
     if (links.length) links.push(el('span', 'orcha-divider'));

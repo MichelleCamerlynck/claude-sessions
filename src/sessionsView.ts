@@ -82,6 +82,7 @@ type ViewMessage =
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
   | { type: 'openFile'; text: string }
   | { type: 'openOrchaFile'; file: string }
+  | { type: 'reviewPr'; url: string }
   | { type: 'dismissBrief'; id: string }
   | { type: 'linkTopic'; id: string; topicId: string }
   | { type: 'pickTopic'; id: string }
@@ -555,6 +556,16 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private async openOrchaFile(file: string): Promise<void> {
     if (!this.orcha || !ORCHA_FILES.includes(file)) return;
     await vscode.window.showTextDocument(vscode.Uri.file(path.join(this.orcha.item.folder, file)), { preview: false });
+  }
+
+  private async reviewPr(url: string): Promise<void> {
+    if (!this.orcha || !this.selected || !this.orcha.item.prs.some((pr) => pr.url === url)) return;
+    const commands = await vscode.commands.getCommands(true);
+    if (!commands.includes('reviewDesk.reviewOwnPr')) {
+      void vscode.window.showInformationMessage('Review Desk not installed');
+      return;
+    }
+    await vscode.commands.executeCommand('reviewDesk.reviewOwnPr', { prUrl: url, sessionId: this.selected, orchaFolder: this.orcha.item.folder });
   }
 
   private noteInterrupt(keystroke: string): void {
@@ -1352,6 +1363,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'openLink':
         this.events.log('linkOpen', { via: 'link' });
         this.openWeb(message.url);
+        break;
+      case 'reviewPr':
+        void this.reviewPr(message.url);
         break;
       case 'openLinks':
         this.openLinks(message.id);
