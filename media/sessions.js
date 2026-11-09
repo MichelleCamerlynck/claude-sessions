@@ -16,6 +16,7 @@ const STATE_TEXT = {
   working: 'Working',
   background: 'Background agent running',
   blocked: 'Needs your input',
+  auth: 'Needs auth, see the session',
   done: 'Turn done',
   interrupted: 'Interrupted',
   idle: 'Idle',
@@ -34,7 +35,7 @@ const SOURCE_ICONS = {
   notion: 'M3.5 2.5h9v11h-9z M6 11V5l4 6V5',
   link: 'M7 9a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.5.5 M9 7a2.5 2.5 0 0 0-3.5 0l-2 2a2.5 2.5 0 0 0 3.5 3.5l.5-.5',
 };
-const STATE_URGENCY = ['blocked', 'working', 'background', 'interrupted', 'done', 'idle', 'dormant'];
+const STATE_URGENCY = ['blocked', 'auth', 'working', 'background', 'interrupted', 'done', 'idle', 'dormant'];
 const GROUP_COLORS = [
   ['--vscode-charts-blue', '#3794ff'],
   ['--vscode-charts-green', '#89d185'],

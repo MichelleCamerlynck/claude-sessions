@@ -247,7 +247,7 @@ button { font-family: inherit; }
   flex-shrink: 0;
 }
 .dot.working { background: var(--working); }
-.dot.blocked { background: var(--blocked); }
+.dot.blocked, .dot.auth { background: var(--blocked); }
 .dot.done { background: var(--done); }
 .dot.background { border: 2px solid var(--background); }
 .dot.idle { border: 1.5px solid var(--idle); }

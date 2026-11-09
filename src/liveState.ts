@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-export type LiveState = 'working' | 'background' | 'blocked' | 'done' | 'idle' | 'interrupted';
+export type LiveState = 'working' | 'background' | 'blocked' | 'auth' | 'done' | 'idle' | 'interrupted';
 
 export interface Live {
   state: LiveState;
@@ -12,7 +12,7 @@ export interface Live {
 }
 
 export const LIVE_DIR = path.join(os.homedir(), '.claude', 'vscode-sessions', 'live');
-const STATES = new Set<LiveState>(['working', 'background', 'blocked', 'done', 'idle']);
+const STATES = new Set<LiveState>(['working', 'background', 'blocked', 'auth', 'done', 'idle']);
 
 export function readLive(sessionId: string, dir = LIVE_DIR): Live {
   try {

@@ -10,7 +10,7 @@ export interface AttentionInput {
   statusChangedAt?: string;
 }
 
-const PRIORITY: Partial<Record<LiveState, number>> = { blocked: 0, interrupted: 1, done: 2 };
+const PRIORITY: Partial<Record<LiveState, number>> = { blocked: 0, auth: 0, interrupted: 1, done: 2 };
 
 export function needsAttention(session: AttentionInput, selectedId?: string): boolean {
   if (session.id === selectedId) return false;
