@@ -503,6 +503,49 @@ footer {
 .row.dragging { opacity: 0.5; }
 .row.drop-before { box-shadow: inset 0 2px 0 var(--vscode-focusBorder); }
 .row.drop-after { box-shadow: inset 0 -2px 0 var(--vscode-focusBorder); }
+.row.todo { padding-left: 14px; cursor: default; }
+.todo-tick {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1.5px solid var(--vscode-descriptionForeground);
+  background: transparent;
+  color: transparent;
+  cursor: pointer;
+}
+.todo-tick:hover { color: var(--vscode-foreground); border-color: var(--vscode-foreground); }
+.todo-text {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.todo-text.linked { cursor: pointer; }
+.todo-text.linked:hover { color: var(--vscode-textLink-foreground); }
+.todo-add-wrap { padding: 4px 10px 8px 14px; }
+.todo-add {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+}
+.todo-add::placeholder { color: var(--vscode-input-placeholderForeground); }
+.todo-add:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .group.drop-into { outline: 1px dashed var(--vscode-focusBorder); outline-offset: -2px; }
 
 .row.needs-you .name { font-weight: 600; }

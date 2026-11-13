@@ -63,6 +63,9 @@ let listWidth = saved.listWidth ?? 260;
 let listHidden = saved.listHidden ?? false;
 let renaming = null;
 let dragging = null;
+let todos = [];
+let draggingTodo = null;
+const todoInput = el('input', 'todo-add');
 let selectedId = undefined;
 let selectedFold = null;
 let linkRequest = 0;
@@ -1287,8 +1290,88 @@ function cycleSession(step) {
   if (next !== index) post({ type: 'select', id: ids[next], via: 'cycle' });
 }
 
+todoInput.type = 'text';
+todoInput.placeholder = 'Add a to-do';
+todoInput.setAttribute('aria-label', 'Add a to-do');
+todoInput.spellcheck = false;
+todoInput.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing || !todoInput.value.trim()) return;
+  post({ type: 'todoAdd', text: todoInput.value });
+  todoInput.value = '';
+});
+
+function makeTodoDraggable(node, todo) {
+  node.draggable = true;
+  node.addEventListener('dragstart', (event) => {
+    draggingTodo = todo.id;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', todo.id);
+    node.classList.add('dragging');
+  });
+  node.addEventListener('dragend', () => {
+    draggingTodo = null;
+    clearDropMarks();
+    render();
+  });
+  const after = (event) => {
+    const rect = node.getBoundingClientRect();
+    return event.clientY > rect.top + rect.height / 2;
+  };
+  node.addEventListener('dragover', (event) => {
+    if (!draggingTodo || draggingTodo === todo.id) return;
+    event.preventDefault();
+    clearDropMarks();
+    node.classList.add(after(event) ? 'drop-after' : 'drop-before');
+  });
+  node.addEventListener('drop', (event) => {
+    if (!draggingTodo || draggingTodo === todo.id) return;
+    event.preventDefault();
+    post(
+      after(event)
+        ? { type: 'todoMove', id: draggingTodo, afterId: todo.id }
+        : { type: 'todoMove', id: draggingTodo, beforeId: todo.id },
+    );
+  });
+}
+
+function renderTodo(todo) {
+  const node = el('div', 'row todo');
+  const tick = el('button', 'todo-tick');
+  tick.title = 'Done';
+  tick.setAttribute('aria-label', `Done: ${todo.text}`);
+  tick.appendChild(svgIcon(ICONS.done, 10));
+  tick.addEventListener('click', () => post({ type: 'todoDone', id: todo.id }));
+  node.appendChild(tick);
+  const text = el('div', 'text');
+  const label = el(todo.sessionId ? 'button' : 'span', `todo-text${todo.sessionId ? ' linked' : ''}`, todo.text);
+  label.title = todo.text;
+  if (todo.sessionId) label.addEventListener('click', () => post({ type: 'select', id: todo.sessionId, via: 'todo' }));
+  text.appendChild(label);
+  if (todo.sessionName) text.appendChild(el('span', 'meta', todo.sessionName));
+  node.appendChild(text);
+  makeTodoDraggable(node, todo);
+  return node;
+}
+
+function renderTodos() {
+  const folded = Boolean(collapsed.todos);
+  const header = el('button', `group${folded ? ' collapsed' : ''}`);
+  header.appendChild(svgIcon('M4 6l4 4 4-4', 10, 'chev'));
+  header.appendChild(document.createTextNode('To do'));
+  header.appendChild(el('span', 'count', String(todos.length)));
+  header.addEventListener('click', () => {
+    collapsed.todos = !folded;
+    persist();
+    render();
+  });
+  if (folded) return [header];
+  const add = el('div', 'todo-add-wrap');
+  add.appendChild(todoInput);
+  return [header, ...todos.map((todo) => renderTodo(todo)), add];
+}
+
 function render() {
-  if (renaming || dragging) return;
+  if (renaming || dragging || draggingTodo) return;
   const children = [];
   for (const { group, members, folded } of shownGroups()) {
     const header = el('button', `group${folded ? ' collapsed' : ''}`);
@@ -1308,7 +1391,9 @@ function render() {
   }
   if (!children.length) children.push(el('div', 'empty', 'No sessions match your search.'));
   else if (!rows.length) children.push(el('div', 'empty', 'No sessions yet. Start one above.'));
-  document.getElementById('groups').replaceChildren(...children);
+  const typing = document.activeElement === todoInput;
+  document.getElementById('groups').replaceChildren(...children, ...renderTodos());
+  if (typing) todoInput.focus();
 
   syncPlaceholder();
   syncOrcha();
@@ -1323,7 +1408,7 @@ window.addEventListener('message', (event) => {
     case 'state': {
       ensureTerminal(message.terminal);
       terminalFont = message.terminal;
-      const json = JSON.stringify([message.rows, message.orcha, message.brief, message.topic, message.topicsAvailable]);
+      const json = JSON.stringify([message.rows, message.orcha, message.brief, message.topic, message.topicsAvailable, message.todos]);
       if (json === lastRowsJson) break;
       lastRowsJson = json;
       rows = message.rows;
@@ -1331,6 +1416,7 @@ window.addEventListener('message', (event) => {
       brief = message.brief;
       topic = message.topic;
       topicsAvailable = message.topicsAvailable;
+      todos = message.todos;
       unfoldSelectedGroup();
       render();
       sendSize();

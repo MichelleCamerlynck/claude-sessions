@@ -62,6 +62,7 @@ import {
 import { PtyBridge } from './ptyBridge';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux, versionMismatch } from './tmux';
+import { TodoStore } from './todos';
 
 type ViewMessage =
   | { type: 'ready' }
@@ -87,7 +88,10 @@ type ViewMessage =
   | { type: 'linkTopic'; id: string; topicId: string }
   | { type: 'pickTopic'; id: string }
   | { type: 'dismissTopicSuggestion'; id: string; topicId: string }
-  | { type: 'openTopic' };
+  | { type: 'openTopic' }
+  | { type: 'todoAdd'; text: string }
+  | { type: 'todoDone'; id: string }
+  | { type: 'todoMove'; id: string; beforeId?: string; afterId?: string };
 
 function isTyped(record: SessionRecord): boolean {
   return record.type !== null || record.typeInferred !== undefined;
@@ -228,6 +232,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private tmuxVersionChecking = false;
   private restarting = false;
   private tmuxMismatchWarned?: string;
+  private readonly todos = new TodoStore();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -257,11 +262,41 @@ export class SessionsView implements vscode.WebviewViewProvider {
       this.scheduleRefresh();
     };
     this.disposables = [
+      this.watchTodos(),
       vscode.workspace.onDidChangeWorkspaceFolders(forgetRoots),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('claudeSessions.orchaRoots')) forgetRoots();
       }),
     ];
+  }
+
+  private watchTodos(): vscode.Disposable {
+    const dir = path.dirname(this.todos.file);
+    fs.mkdirSync(dir, { recursive: true });
+    const watcher = fs.watch(dir, (_event, name) => {
+      if (name === path.basename(this.todos.file)) this.render();
+    });
+    watcher.on('error', () => undefined);
+    return { dispose: () => watcher.close() };
+  }
+
+  private todoRows() {
+    return this.todos.list().map(({ id, text, sessionId }) => {
+      const linked = sessionId && this.store.get(sessionId) ? sessionId : undefined;
+      return { id, text, sessionId: linked, sessionName: linked && (this.displayName(linked) ?? 'New session') };
+    });
+  }
+
+  private editTodos(edit: () => unknown): void {
+    try {
+      edit();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.startsWith('No to-do with id')) {
+        vscode.window.showErrorMessage(`To-do update failed: ${message}`);
+      }
+    }
+    this.render();
   }
 
   get selectedId(): string | undefined {
@@ -1412,6 +1447,15 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'openTopic':
         this.planner.reveal();
         break;
+      case 'todoAdd':
+        this.editTodos(() => this.todos.add(message.text));
+        break;
+      case 'todoDone':
+        this.editTodos(() => this.todos.remove(message.id));
+        break;
+      case 'todoMove':
+        this.editTodos(() => this.todos.move(message.id, { beforeId: message.beforeId, afterId: message.afterId }));
+        break;
     }
   }
 
@@ -1534,6 +1578,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       brief: this.briefPanel(),
       topic: this.topicPanel(),
       topicsAvailable: Boolean(this.topics),
+      todos: this.todoRows(),
       terminal: this.terminalSettings(),
     });
   }
