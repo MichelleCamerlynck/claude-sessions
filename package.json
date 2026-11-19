@@ -238,6 +238,66 @@
           },
           "default": [],
           "description": "orcha.local folders to list for 'Session for an orcha item'. Empty looks for .claude/orcha.local in the workspace repos."
+        },
+        "claudeSessions.usagePrices": {
+          "type": "object",
+          "default": {
+            "opus": {
+              "input": 4,
+              "output": 20,
+              "cacheRead": 0.2
+            },
+            "sonnet": {
+              "input": 2,
+              "output": 10,
+              "cacheRead": 0.1
+            },
+            "haiku": {
+              "input": 0.1,
+              "output": 0.5,
+              "cacheRead": 0.01
+            },
+            "fable": {
+              "input": 8,
+              "output": 40,
+              "cacheRead": 0.2
+            }
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "number"
+              },
+              "output": {
+                "type": "number"
+              },
+              "cacheRead": {
+                "type": "number"
+              }
+            }
+          },
+          "markdownDescription": "API list prices in $ per 1M tokens for the Token usage view, keyed by a word in the model id (`opus` matches `claude-opus-5-5`). Cache writes cost 1.25x input (5 minute) or 2x input (1 hour), `speed: fast` doubles everything. Models without a match count in tokens only."
+        },
+        "claudeSessions.fableResetDay": {
+          "type": "string",
+          "enum": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday"
+          ],
+          "default": "monday",
+          "description": "Day the weekly Fable allowance resets, for 'Fable this week' on the Token usage view."
+        },
+        "claudeSessions.fableResetTime": {
+          "type": "string",
+          "default": "09:00",
+          "pattern": "^\\d{1,2}:\\d{2}$",
+          "description": "Local time (HH:MM) the weekly Fable allowance resets."
         }
       }
     },

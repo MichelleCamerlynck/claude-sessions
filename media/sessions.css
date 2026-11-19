@@ -622,6 +622,7 @@ footer {
   padding: 2px 12px 10px 34px;
 }
 .orcha.collapsed .orcha-body, .orcha.empty-body .orcha-body { display: none; }
+.orcha.prs-only .orcha-icon, .orcha.prs-only #orcha-toggle { display: none; }
 .orcha-field { display: contents; }
 .orcha-label { font-size: 11px; line-height: 1.5; color: var(--vscode-descriptionForeground); }
 .orcha-value { line-height: 1.5; overflow-wrap: anywhere; }

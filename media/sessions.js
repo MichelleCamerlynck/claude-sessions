@@ -113,8 +113,18 @@ let fit;
 let fontKey = '';
 let terminalFont = { fontFamily: 'Menlo, monospace', fontSize: 12, lineHeight: 1 };
 
-const persist = () => vscode.setState({ query, collapsed, notesCollapsed, orchaCollapsed, listWidth, listHidden });
+const persist = () => vscode.setState({ query, collapsed, notesCollapsed, orchaCollapsed, listWidth, listHidden, usage: usageView.state() });
 const post = (message) => vscode.postMessage(message);
+const usageView = createUsageView({
+  post,
+  saved: saved.usage,
+  persist: () => persist(),
+  onClose: () => {
+    repaintTerminal();
+    term?.focus();
+  },
+  onUnit: () => render(),
+});
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -743,6 +753,7 @@ function syncOrcha() {
   }
   panel.hidden = false;
   panel.classList.toggle('collapsed', orchaCollapsed);
+  panel.classList.toggle('prs-only', !orcha.slug);
   const toggle = document.getElementById('orcha-toggle');
   toggle.setAttribute('aria-label', orchaCollapsed ? 'Expand orcha item' : 'Collapse orcha item');
   toggle.setAttribute('aria-expanded', String(!orchaCollapsed));
@@ -1156,6 +1167,7 @@ function renderRow(row) {
     text.appendChild(bar);
   }
   node.appendChild(text);
+  if (row.wake) node.appendChild(usageView.badge(row.wake));
   node.appendChild(hoverActions(row));
 
   const select = () => post({ type: 'select', id: row.id, via: 'click' });
@@ -1462,6 +1474,9 @@ window.addEventListener('message', (event) => {
     }
     case 'startRename':
       startRename(message.id);
+      break;
+    case 'usage':
+      usageView.update(message);
       break;
   }
 });

@@ -39,9 +39,11 @@ import {
   ORCHA_FILES,
   OrchaItem,
   OrchaMentions,
+  OrchaPr,
   readOrchaItem,
   supportsOrchaLink,
 } from './orcha';
+import { collectCreatedPrs, CreatedPrs, emptyCreatedPrs } from './createdPrs';
 import { sessionsToRestore } from './restore';
 import {
   containsInterrupt,
@@ -63,6 +65,8 @@ import { PtyBridge } from './ptyBridge';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux, versionMismatch } from './tmux';
 import { TodoStore } from './todos';
+import { Amount, buildReport, SessionInfo, wakeUpCost } from './usage/aggregate';
+import { mergePrices, UsageService } from './usage/usageService';
 
 type ViewMessage =
   | { type: 'ready' }
@@ -91,7 +95,10 @@ type ViewMessage =
   | { type: 'openTopic' }
   | { type: 'todoAdd'; text: string }
   | { type: 'todoDone'; id: string }
-  | { type: 'todoMove'; id: string; beforeId?: string; afterId?: string };
+  | { type: 'todoMove'; id: string; beforeId?: string; afterId?: string }
+  | { type: 'loadUsage'; rangeDays: number }
+  | { type: 'closeUsage' }
+  | { type: 'freshOrcha'; id: string };
 
 function isTyped(record: SessionRecord): boolean {
   return record.type !== null || record.typeInferred !== undefined;
@@ -143,6 +150,7 @@ function itemStamps(root: string): string {
 }
 
 const POLL_MS = 2000;
+const USAGE_POLL_MS = 5 * 60 * 1000;
 const TMUX_VERSION_CHECK_MS = 60_000;
 const FAILED_ATTACH_MS = 2000;
 const EMPTY_ROOTS_TTL_MS = 30_000;
@@ -225,7 +233,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private orchaRootsStamp = '';
   private orchaItems: OrchaItem[] = [];
   private orcha?: { item: OrchaItem; statusModifiedAt?: number };
-  private readonly orchaScans = new Map<string, { offset: number; mentions: OrchaMentions }>();
+  private readonly orchaScans = new Map<string, { offset: number; mentions: OrchaMentions; created: CreatedPrs }>();
   private orchaScanning = false;
   private readonly disposables: vscode.Disposable[];
   private tmuxVersionCheckedAt = 0;
@@ -233,6 +241,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private restarting = false;
   private tmuxMismatchWarned?: string;
   private readonly todos = new TodoStore();
+  private readonly usage = new UsageService(() => this.usageChanged(), () => this.usageProgressed());
+  private readonly usagePoll: NodeJS.Timeout;
+  private usageOpen = false;
+  private usageRange = 30;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -257,6 +269,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
       this.scheduleRefresh();
     });
     this.poll = setInterval(() => this.refresh(), POLL_MS);
+    this.usage.refresh();
+    this.usagePoll = setInterval(() => this.usage.refresh(), USAGE_POLL_MS);
     const forgetRoots = () => {
       this.orchaRootsCache = undefined;
       this.scheduleRefresh();
@@ -305,6 +319,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   dispose(): void {
     clearInterval(this.poll);
+    clearInterval(this.usagePoll);
+    this.usage.dispose();
     this.namingAbort.abort();
     this.bridge.detach();
     for (const disposable of this.disposables) disposable.dispose();
@@ -386,6 +402,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       }),
     );
     this.trackClaudeSessions();
+    if ([...previous].some(([id, state]) => state === 'working' && this.stateOf(id) !== 'working')) this.usage.refresh();
     this.watchTranscripts();
     this.autoLabel();
     this.backfillLinks().catch(() => undefined);
@@ -530,7 +547,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       return;
     }
     const previous = this.orchaScans.get(file);
-    const scan = previous && previous.offset <= size ? previous : { offset: 0, mentions: emptyOrchaMentions() };
+    const scan = previous && previous.offset <= size ? previous : { offset: 0, mentions: emptyOrchaMentions(), created: emptyCreatedPrs() };
     this.orchaScans.set(file, scan);
     const link = () => {
       const mention = mentionedOrchaSlug(scan.mentions, this.orchaItems);
@@ -545,7 +562,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
     };
     if (scan.offset === size) return link();
     this.orchaScanning = true;
-    readLinesFrom(file, scan.offset, size, (line) => collectOrchaMentions(line, scan.mentions))
+    readLinesFrom(file, scan.offset, size, (line) => {
+      collectOrchaMentions(line, scan.mentions);
+      collectCreatedPrs(line, scan.created);
+    })
       .then((offset) => {
         scan.offset = offset;
         link();
@@ -581,8 +601,16 @@ export class SessionsView implements vscode.WebviewViewProvider {
     await memory.update(FOLDER_LINK_REPAIR_KEY, true);
   }
 
+  private createdPrs(): OrchaPr[] {
+    const file = this.selected ? this.live.get(this.selected)?.transcriptPath : undefined;
+    return (file && this.orchaScans.get(file)?.created.prs) || [];
+  }
+
   private orchaPanel() {
-    if (!this.orcha) return null;
+    if (!this.orcha) {
+      const prs = this.createdPrs();
+      return prs.length ? { slug: '', blockers: [], prs, files: [] } : null;
+    }
     const { folder, slug, stage, current, nextStep, blockers, prs } = this.orcha.item;
     const files = ORCHA_FILES.filter((file) => fs.existsSync(path.join(folder, file)));
     return { slug, stage, current, nextStep, blockers, prs, files };
@@ -594,13 +622,14 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
   private async reviewPr(url: string): Promise<void> {
-    if (!this.orcha || !this.selected || !this.orcha.item.prs.some((pr) => pr.url === url)) return;
+    const prs = this.orcha ? this.orcha.item.prs : this.createdPrs();
+    if (!this.selected || !prs.some((pr) => pr.url === url)) return;
     const commands = await vscode.commands.getCommands(true);
     if (!commands.includes('reviewDesk.reviewOwnPr')) {
       void vscode.window.showInformationMessage('Review Desk not installed');
       return;
     }
-    await vscode.commands.executeCommand('reviewDesk.reviewOwnPr', { prUrl: url, sessionId: this.selected, orchaFolder: this.orcha.item.folder });
+    await vscode.commands.executeCommand('reviewDesk.reviewOwnPr', { prUrl: url, sessionId: this.selected, orchaFolder: this.orcha?.item.folder });
   }
 
   private noteInterrupt(keystroke: string): void {
@@ -1456,7 +1485,82 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'todoMove':
         this.editTodos(() => this.todos.move(message.id, { beforeId: message.beforeId, afterId: message.afterId }));
         break;
+      case 'loadUsage':
+        this.usageOpen = true;
+        this.usageRange = message.rangeDays;
+        this.postUsage();
+        this.usage.refresh();
+        break;
+      case 'closeUsage':
+        this.usageOpen = false;
+        break;
+      case 'freshOrcha':
+        Promise.resolve(vscode.commands.executeCommand('claudeSessions.freshOrcha', { sessionId: message.id })).then(() => {
+          if (this.usageOpen) this.postUsage();
+        });
+        break;
     }
+  }
+
+  private usageChanged(): void {
+    if (this.usageOpen) this.postUsage();
+    this.scheduleRefresh();
+  }
+
+  private usageProgressed(): void {
+    if (this.usageOpen) this.postUsage();
+  }
+
+  private usageSettings() {
+    const config = vscode.workspace.getConfiguration('claudeSessions');
+    return {
+      prices: mergePrices(config.get('usagePrices')),
+      fableReset: { day: config.get<string>('fableResetDay') ?? 'monday', time: config.get<string>('fableResetTime') ?? '09:00' },
+    };
+  }
+
+  private turnRunning(id: string): boolean {
+    return this.running.has(id) && this.stateOf(id) === 'working';
+  }
+
+  private transcriptModifiedAt(id: string): number {
+    const file = this.live.get(id)?.transcriptPath;
+    if (!file) return 0;
+    try {
+      return fs.statSync(file).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
+  private wakeCost(record: SessionRecord, prices = this.usageSettings().prices): Amount | null {
+    if (record.status === 'done' || this.turnRunning(record.id)) return null;
+    const last = this.usage.lastRequest(resumeId(record));
+    const now = Date.now();
+    if (last && now - last.t > last.ttlMs) {
+      const modifiedAt = this.transcriptModifiedAt(record.id);
+      if (modifiedAt > last.t && now - modifiedAt <= last.ttlMs) return null;
+    }
+    return wakeUpCost(last, prices, now);
+  }
+
+  private postUsage(): void {
+    const data = this.usage.data;
+    if (!data) {
+      this.view?.webview.postMessage({ type: 'usage', scanning: this.usage.progress ?? { done: 0, total: 0 }, error: this.usage.error });
+      return;
+    }
+    const sessions: SessionInfo[] = this.store.all().map((record) => ({
+      id: record.id,
+      claudeSessionId: resumeId(record),
+      name: this.displayName(record.id) ?? 'New session',
+      orchaSlug: record.orchaSlug,
+      group: record.group,
+      status: record.status,
+      busy: this.turnRunning(record.id),
+    }));
+    const report = buildReport(data.rows, { now: Date.now(), rangeDays: this.usageRange, sessions, titles: data.titles, ...this.usageSettings() });
+    this.view?.webview.postMessage({ type: 'usage', report, scanning: this.usage.progress });
   }
 
   private openWeb(url: string): void {
@@ -1539,6 +1643,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const staleHours = vscode.workspace.getConfiguration('claudeSessions').get<number>('staleHours') ?? 24;
     const now = Date.now();
     const attention = new Map(this.attentionInputs().map((input) => [input.id, input]));
+    const { prices } = this.usageSettings();
     const rows = this.store.all().map((record) => {
       const name = this.displayName(record.id);
       const input = attention.get(record.id)!;
@@ -1567,6 +1672,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         running: this.running.has(record.id),
         state: this.stateOf(record.id),
         selected: record.id === this.selected,
+        wake: this.wakeCost(record, prices),
       };
     });
     const count = rows.filter((row) => row.needsYou).length;
@@ -1596,7 +1702,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private html(webview: vscode.Webview, media: vscode.Uri): string {
     const nonce = crypto.randomBytes(16).toString('base64');
     const uri = (...parts: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(media, ...parts));
-    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-clipboard.js', 'search.js', 'webLinks.js', 'names.js', 'sessions.js'];
+    const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-clipboard.js', 'search.js', 'webLinks.js', 'names.js', 'usage.js', 'sessions.js'];
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -1604,6 +1710,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <link rel="stylesheet" href="${uri('vendor', 'xterm.css')}">
 <link rel="stylesheet" href="${uri('sessions.css')}">
+<link rel="stylesheet" href="${uri('usage.css')}">
 </head>
 <body data-vscode-context='{"preventDefaultContextMenuItems": true}'>
 <div class="layout">
@@ -1613,6 +1720,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         <button id="new" class="split-main"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>New session</button>
         <button id="more" class="split-more" aria-label="More ways to start"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></button>
       </div>
+      <button id="usage-open" class="icon-button" title="Token usage" aria-label="Token usage"><svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor"><rect x="1" y="8" width="3" height="5"/><rect x="5.5" y="4" width="3" height="9"/><rect x="10" y="1" width="3" height="12"/></svg></button>
       <button id="list-hide" class="icon-button" title="Hide the session list" aria-label="Hide the session list"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4l-4 4 4 4"/></svg></button>
     </div>
     <div class="search-wrap"><input id="search" class="search" type="search" placeholder="Search names and notes" aria-label="Search sessions" spellcheck="false"></div>
@@ -1678,6 +1786,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   </main>
 </div>
 <div id="type-menu" class="popover" hidden></div>
+<section id="usage" class="usage" hidden></section>
 ${scripts.map((script) => `<script nonce="${nonce}" src="${uri(...script.split('/'))}"></script>`).join('\n')}
 </body>
 </html>`;
