@@ -60,11 +60,6 @@
         "category": "Claude Sessions"
       },
       {
-        "command": "claudeSessions.editNotes",
-        "title": "Edit Notes\u2026",
-        "category": "Claude Sessions"
-      },
-      {
         "command": "claudeSessions.copyId",
         "title": "Copy Session ID",
         "category": "Claude Sessions"
@@ -317,11 +312,6 @@
           "command": "claudeSessions.rename",
           "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
           "group": "1_edit@1"
-        },
-        {
-          "command": "claudeSessions.editNotes",
-          "when": "webviewId == 'claudeSessions.sessions' && webviewSection == 'session'",
-          "group": "1_edit@2"
         },
         {
           "submenu": "claudeSessions.statusMenu",

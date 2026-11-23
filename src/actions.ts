@@ -48,10 +48,6 @@ export class SessionActions {
     this.store.update(id, { orchaSlug: slug, orchaVia: via, ...typeChange({ ...record, orchaSlug: slug }, undefined) });
   }
 
-  saveNotes(id: string, notes: string): void {
-    this.store.update(id, { notes: notes || undefined });
-  }
-
   setName(id: string, name: string | undefined): void {
     this.store.update(id, { name, nameSetAt: new Date().toISOString(), nameAuto: undefined });
   }

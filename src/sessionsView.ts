@@ -86,12 +86,12 @@ type ViewMessage =
   | { type: 'setStatus'; id: string; status: SessionStatus }
   | { type: 'pause'; id: string; at: string }
   | { type: 'setType'; id: string; value: SessionType | null }
-  | { type: 'saveNotes'; id: string; notes: string }
   | { type: 'rename'; id: string; name: string }
   | { type: 'move'; id: string; beforeId: string | null; status: SessionStatus; group?: string; sessionType?: SessionType }
   | { type: 'checkLinks'; requestId: number; candidates: string[] }
   | { type: 'openFile'; text: string }
   | { type: 'openOrchaFile'; file: string }
+  | { type: 'openOrchaWorktree'; path: string }
   | { type: 'reviewPr'; url: string }
   | { type: 'dismissBrief'; id: string }
   | { type: 'linkTopic'; id: string; topicId: string }
@@ -621,11 +621,19 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private orchaPanel() {
     if (!this.orcha) {
       const prs = this.createdPrs();
-      return prs.length ? { slug: '', blockers: [], prs, files: [] } : null;
+      return prs.length ? { slug: '', blockers: [], prs, files: [], worktrees: [] } : null;
     }
-    const { folder, slug, stage, current, nextStep, blockers, prs } = this.orcha.item;
+    const { folder, slug, stage, next, nextStep, waitingOn, blockers, prs } = this.orcha.item;
     const files = ORCHA_FILES.filter((file) => fs.existsSync(path.join(folder, file)));
-    return { slug, stage, current, nextStep, blockers, prs, files };
+    const worktrees = this.orcha.item.worktrees.filter((worktree) => fs.existsSync(worktree));
+    const { statusModifiedAt } = this.orcha;
+    const updatedAt = statusModifiedAt ? new Date(statusModifiedAt).toISOString() : undefined;
+    return { slug, stage, next: next ?? nextStep, waitingOn, blockers, prs, files, worktrees, updatedAt };
+  }
+
+  private async openOrchaWorktree(worktree: string): Promise<void> {
+    if (!this.orcha?.item.worktrees.includes(worktree) || !fs.existsSync(worktree)) return;
+    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(worktree), { forceNewWindow: true });
   }
 
   private async openOrchaFile(file: string): Promise<void> {
@@ -1382,10 +1390,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
 
-  openNotes(id: string): void {
-    this.view?.webview.postMessage({ type: 'openNotes', id });
-  }
-
   private deselect(): void {
     this.selected = undefined;
     this.bridge.detach();
@@ -1455,9 +1459,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'setType':
         this.actions.setType(message.id, message.value);
         break;
-      case 'saveNotes':
-        this.actions.saveNotes(message.id, message.notes);
-        break;
       case 'rename':
         this.rename(message.id, message.name);
         break;
@@ -1472,6 +1473,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
         break;
       case 'openOrchaFile':
         this.openOrchaFile(message.file);
+        break;
+      case 'openOrchaWorktree':
+        this.openOrchaWorktree(message.path);
         break;
       case 'dismissBrief':
         this.dismissBrief(message.id);
@@ -1750,7 +1754,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
         windDownUntil: record.windDownUntil,
         pausedUntil: record.pausedUntil,
         statusChangedAt: record.statusChangedAt,
-        notes: record.notes ?? '',
         links,
         linkKind: links[0] && linkKind(links[0]),
         summary: record.summary,
@@ -1813,24 +1816,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
       <button id="usage-open" class="icon-button" title="Token usage" aria-label="Token usage"><svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor"><rect x="1" y="8" width="3" height="5"/><rect x="5.5" y="4" width="3" height="9"/><rect x="10" y="1" width="3" height="12"/></svg></button>
       <button id="list-hide" class="icon-button" title="Hide the session list" aria-label="Hide the session list"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4l-4 4 4 4"/></svg></button>
     </div>
-    <div class="search-wrap"><input id="search" class="search" type="search" placeholder="Search names and notes" aria-label="Search sessions" spellcheck="false"></div>
+    <div class="search-wrap"><input id="search" class="search" type="search" placeholder="Search sessions" aria-label="Search sessions" spellcheck="false"></div>
     <div id="groups"></div>
-    <section id="notes" class="notes" hidden>
-      <div class="notes-head">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5"/></svg>
-        <span id="notes-title"></span>
-        <button id="notes-source" class="source-link" hidden></button>
-        <button id="notes-toggle" class="icon-button" aria-label="Collapse notes"><svg class="chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 6l4 4 4-4"/></svg></button>
-      </div>
-      <div id="notes-summary" class="notes-summary" hidden></div>
-      <div class="notes-body">
-      <textarea id="notes-text" aria-label="Notes" placeholder="Anything you want to remember about this session"></textarea>
-      <div class="notes-foot">
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
-        Never sent to Claude. Doesn’t change status or type.
-      </div>
-      </div>
-    </section>
     <footer>
       <div class="legend">
         <span><i class="dot working"></i>working</span>
@@ -1847,15 +1834,12 @@ export class SessionsView implements vscode.WebviewViewProvider {
   <main class="pane">
     <header id="orcha" class="orcha" hidden>
       <div class="orcha-line">
-        <svg class="orcha-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="4" cy="4" r="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M5.5 4h3a2 2 0 0 1 2 2v4.5"/></svg>
-        <i id="orcha-stage" class="stage-chip"></i>
-        <span id="orcha-slug" class="orcha-slug"></span>
-        <i id="orcha-blocked" class="orcha-blocked" title="Blocked" hidden></i>
-        <span id="orcha-now" class="orcha-now"></span>
-        <span id="orcha-links" class="orcha-links"></span>
-        <button id="orcha-toggle" class="icon-button" aria-label="Expand orcha item"><svg class="chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 6l4 4 4-4"/></svg></button>
+        <span id="orcha-waiting" class="orcha-waiting" hidden></span>
+        <span id="orcha-next" class="orcha-next"></span>
+        <i id="orcha-blocked" class="orcha-blocked" hidden></i>
+        <button id="orcha-menu-toggle" class="orcha-pill" aria-haspopup="true" aria-expanded="false"><span id="orcha-menu-label"></span><svg class="chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg></button>
       </div>
-      <div id="orcha-body" class="orcha-body"></div>
+      <div id="orcha-menu" class="orcha-menu" hidden></div>
     </header>
     <header id="topic" class="brief topic" hidden>
       <svg class="brief-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h10v11l-5-3-5 3z"/></svg>

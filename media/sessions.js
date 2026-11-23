@@ -22,7 +22,6 @@ const STATE_TEXT = {
   idle: 'Idle',
 };
 const ICONS = {
-  notes: 'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3 M5.5 8.5h5 M5.5 11h3.5',
   hold: 'M6 4v8 M10 4v8',
   paused: 'M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11 M8 5v3l2 1.5',
   windingDown: 'M4.5 2.5h7 M4.5 13.5h7 M5 2.5c0 3 6 3 6 5.5s-6 2.5-6 5.5 M11 2.5c0 3-6 3-6 5.5',
@@ -51,14 +50,13 @@ let query = saved.query ?? '';
 let collapsed = { ...Object.fromEntries(GROUPS.map((g) => [g.status, Boolean(g.collapsed)])), ...saved.collapsed };
 let rows = [];
 let lastRowsJson = '';
-let notesFor = null;
-let focusNotesFor = null;
-let notesCollapsed = saved.notesCollapsed ?? false;
 let orcha = null;
 let brief = null;
 let topic = null;
 let topicsAvailable = false;
-let orchaCollapsed = saved.orchaCollapsed ?? true;
+let orchaMenuOpen = false;
+let orchaMergedShown = false;
+let orchaMenuFor = null;
 let listWidth = saved.listWidth ?? 260;
 let listHidden = saved.listHidden ?? false;
 let renaming = null;
@@ -107,13 +105,12 @@ const URL_PATTERN = /https?:\/\/[^\s<>"'`|)\]]*[^\s<>"'`|)\].,;:!?*_]/g;
 // Claude breaks long words a column or two short of the right edge.
 const WRAP_EDGE_SLACK = 3;
 const FILE_PATTERN =/(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)+(?:[\w@+-][\w.@+-]*)?(?::\d+){0,2}|[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}(?::\d+){0,2}/g;
-let notesTimer;
 let term;
 let fit;
 let fontKey = '';
 let terminalFont = { fontFamily: 'Menlo, monospace', fontSize: 12, lineHeight: 1 };
 
-const persist = () => vscode.setState({ query, collapsed, notesCollapsed, orchaCollapsed, listWidth, listHidden, usage: usageView.state() });
+const persist = () => vscode.setState({ query, collapsed, listWidth, listHidden, usage: usageView.state() });
 const post = (message) => vscode.postMessage(message);
 const usageView = createUsageView({
   post,
@@ -536,51 +533,6 @@ function closeTypeMenu() {
   document.getElementById('type-menu').hidden = true;
 }
 
-function openNotes(id) {
-  notesCollapsed = false;
-  persist();
-  focusNotesFor = id;
-  const row = rows.find((candidate) => candidate.id === id);
-  if (row?.selected) syncNotes(true);
-  else post({ type: 'select', id, via: 'notes' });
-}
-
-function flushNotes() {
-  clearTimeout(notesTimer);
-  if (notesFor) post({ type: 'saveNotes', id: notesFor, notes: document.getElementById('notes-text').value });
-}
-
-function syncNotes(forceFocus = false) {
-  const selected = rows.find((row) => row.selected);
-  const panel = document.getElementById('notes');
-  const text = document.getElementById('notes-text');
-  if (!selected) {
-    if (notesFor) flushNotes();
-    notesFor = null;
-    panel.hidden = true;
-    return;
-  }
-  panel.hidden = false;
-  panel.classList.toggle('collapsed', notesCollapsed);
-  document.getElementById('notes-title').textContent = `Notes · ${selected.name}`;
-  const source = document.getElementById('notes-source');
-  source.hidden = !selected.links.length;
-  if (selected.links.length) fillSourceLink(source, selected);
-  const summary = document.getElementById('notes-summary');
-  summary.hidden = !selected.summary;
-  summary.textContent = selected.summary ?? '';
-  summary.title = selected.summary ? summaryTooltip(selected) : '';
-  if (notesFor !== selected.id) {
-    if (notesFor) flushNotes();
-    notesFor = selected.id;
-    text.value = selected.notes;
-  }
-  if (forceFocus || focusNotesFor === selected.id) {
-    focusNotesFor = null;
-    if (!notesCollapsed) text.focus();
-  }
-}
-
 let placeholderKey = null;
 let terminalShown = false;
 let transcript = null;
@@ -739,57 +691,119 @@ function orchaLink(text, title, open) {
   return link;
 }
 
-function prLabel(pr) {
+const WAITING_LABELS = { user: 'Your move', claude: "Claude's move", other: 'Waiting on others' };
+
+function prNumber(pr) {
   const number = /\/pull\/(\d+)/.exec(pr.url)?.[1];
-  const name = number ? `#${number}` : pr.url.replace(/^https?:\/\//, '');
-  return pr.state ? `${name} ${pr.state}` : name;
+  return number ? `#${number}` : pr.url.replace(/^https?:\/\//, '');
+}
+
+function orchaPrRow(pr) {
+  const row = el('div', 'orcha-pr');
+  row.appendChild(el('span', `pr-state ${pr.state ?? 'unknown'}`, pr.state ?? 'pr'));
+  const open = el('button', 'orcha-pr-open');
+  open.title = pr.url;
+  open.appendChild(el('span', 'orcha-pr-title', pr.title ?? prNumber(pr)));
+  if (pr.title) open.appendChild(el('span', 'orcha-pr-number', prNumber(pr)));
+  open.addEventListener('click', () => post({ type: 'openLink', url: pr.url }));
+  row.appendChild(open);
+  if (pr.state === 'draft') {
+    const review = el('button', 'orcha-review', 'Review');
+    review.title = `Review ${pr.url} in Review Desk`;
+    review.addEventListener('click', () => {
+      closeOrchaMenu();
+      post({ type: 'reviewPr', url: pr.url });
+    });
+    row.appendChild(review);
+  }
+  return row;
+}
+
+function orchaMenuSection(label, children) {
+  const section = el('div', 'orcha-section');
+  section.appendChild(el('div', 'orcha-caption', label));
+  section.append(...children);
+  return section;
+}
+
+function orchaMenuSections() {
+  const sections = [];
+  if (orcha.blockers.length) {
+    sections.push(orchaMenuSection('Blocked', orcha.blockers.map((blocker) => el('div', 'orcha-blocker', blocker))));
+  }
+  const openPrs = orcha.prs.filter((pr) => pr.state !== 'merged');
+  const merged = orcha.prs.filter((pr) => pr.state === 'merged');
+  if (orcha.prs.length) {
+    const children = openPrs.map(orchaPrRow);
+    if (merged.length) {
+      const toggle = el('button', 'orcha-merged-toggle', `${merged.length} merged, ${orchaMergedShown ? 'hide' : 'show'}`);
+      toggle.addEventListener('click', () => {
+        orchaMergedShown = !orchaMergedShown;
+        syncOrcha();
+      });
+      children.push(toggle);
+      if (orchaMergedShown) children.push(...merged.map(orchaPrRow));
+    }
+    sections.push(orchaMenuSection('Pull requests', children));
+  }
+  if (orcha.files.length) {
+    const links = el('div', 'orcha-row');
+    links.append(...orcha.files.map((file) => orchaLink(file.replace(/\.md$/, ''), `Open ${file}`, () => post({ type: 'openOrchaFile', file }))));
+    sections.push(orchaMenuSection('Docs', [links]));
+  }
+  if (orcha.worktrees.length) {
+    const worktrees = orcha.worktrees.map((worktree) => {
+      const row = el('div', 'orcha-row');
+      const name = el('span', 'orcha-worktree', worktree.split('/').pop());
+      name.title = worktree;
+      row.append(name, orchaLink('Open', `Open ${worktree} in a new window`, () => post({ type: 'openOrchaWorktree', path: worktree })));
+      return row;
+    });
+    sections.push(orchaMenuSection(orcha.worktrees.length === 1 ? 'Worktree' : 'Worktrees', worktrees));
+  }
+  const written = orcha.updatedAt && formatIdle(orcha.updatedAt);
+  const footer = [orcha.slug, orcha.stage, written && (written === 'just now' ? 'status written just now' : `status written ${written} ago`)].filter(Boolean);
+  if (footer.length) sections.push(el('div', 'orcha-footer', footer.join(' · ')));
+  return sections;
+}
+
+function closeOrchaMenu() {
+  if (!orchaMenuOpen) return;
+  orchaMenuOpen = false;
+  syncOrcha();
 }
 
 function syncOrcha() {
   const panel = document.getElementById('orcha');
-  if (!orcha || !rows.some((row) => row.selected)) {
+  const selected = rows.find((row) => row.selected);
+  if (!orcha || !selected) {
     panel.hidden = true;
     return;
   }
-  panel.hidden = false;
-  panel.classList.toggle('collapsed', orchaCollapsed);
-  panel.classList.toggle('prs-only', !orcha.slug);
-  const toggle = document.getElementById('orcha-toggle');
-  toggle.setAttribute('aria-label', orchaCollapsed ? 'Expand orcha item' : 'Collapse orcha item');
-  toggle.setAttribute('aria-expanded', String(!orchaCollapsed));
-  document.getElementById('orcha-slug').textContent = orcha.slug;
-  const stage = document.getElementById('orcha-stage');
-  stage.textContent = orcha.stage ?? '';
-  stage.hidden = !orcha.stage;
-  const blocked = orcha.blockers.join(' · ');
-  const marker = document.getElementById('orcha-blocked');
-  marker.hidden = !blocked;
-  marker.title = blocked ? `Blocked: ${blocked}` : '';
-  const now = document.getElementById('orcha-now');
-  now.textContent = orcha.current ?? '';
-  now.title = orcha.current ?? '';
-  const files = orcha.files.map((file) => orchaLink(file.replace(/\.md$/, ''), `Open ${file}`, () => post({ type: 'openOrchaFile', file })));
-  const prs = orcha.prs.flatMap((pr) => {
-    const link = orchaLink(prLabel(pr), pr.url, () => post({ type: 'openLink', url: pr.url }));
-    if (pr.state !== 'draft') return [link];
-    const review = orchaLink('Review', `Review ${pr.url} in Review Desk`, () => post({ type: 'reviewPr', url: pr.url }));
-    return [link, review];
-  });
-  const links = [];
-  for (const group of [files, prs].filter((items) => items.length)) {
-    if (links.length) links.push(el('span', 'orcha-divider'));
-    group.forEach((link, index) => {
-      if (index) links.push(el('span', 'orcha-sep', '·'));
-      links.push(link);
-    });
+  if (orchaMenuFor !== selected.id) {
+    orchaMenuFor = selected.id;
+    orchaMenuOpen = false;
+    orchaMergedShown = false;
   }
-  document.getElementById('orcha-links').replaceChildren(...links);
-  const body = [];
-  if (orcha.current) body.push(orchaField('Now', orcha.current));
-  if (orcha.nextStep) body.push(orchaField('Next', orcha.nextStep));
-  if (blocked) body.push(orchaField('Blocked', blocked, 'blocked'));
-  document.getElementById('orcha-body').replaceChildren(...body);
-  panel.classList.toggle('empty-body', !body.length);
+  panel.hidden = false;
+  const waiting = document.getElementById('orcha-waiting');
+  waiting.hidden = !orcha.waitingOn;
+  waiting.textContent = WAITING_LABELS[orcha.waitingOn] ?? '';
+  waiting.className = `orcha-waiting ${orcha.waitingOn ?? ''}`;
+  const next = document.getElementById('orcha-next');
+  next.textContent = orcha.next ?? '';
+  next.title = orcha.next ?? '';
+  const marker = document.getElementById('orcha-blocked');
+  marker.hidden = !orcha.blockers.length;
+  marker.title = orcha.blockers.length ? `Blocked: ${orcha.blockers.join(' · ')}` : '';
+  const openCount = orcha.prs.filter((pr) => pr.state !== 'merged').length;
+  document.getElementById('orcha-menu-label').textContent = openCount ? `${openCount} PR${openCount === 1 ? '' : 's'}` : orcha.prs.length ? 'PRs' : 'Details';
+  const toggle = document.getElementById('orcha-menu-toggle');
+  toggle.setAttribute('aria-expanded', String(orchaMenuOpen));
+  toggle.classList.toggle('open', orchaMenuOpen);
+  const menu = document.getElementById('orcha-menu');
+  menu.hidden = !orchaMenuOpen;
+  menu.replaceChildren(...(orchaMenuOpen ? orchaMenuSections() : []));
 }
 
 const BRIEF_LABELS = new Set(['About', 'Done', 'Stopped', 'Next']);
@@ -1163,14 +1177,6 @@ function renderRow(row) {
   const text = el('div', 'text');
   const name = el('span', `name${row.named ? '' : ' unnamed'}`);
   name.appendChild(el('span', 'name-text', shownName(row.name, row.type)));
-  if (row.notes) {
-    const mark = svgIcon(ICONS.notes, 11, 'note-mark');
-    mark.setAttribute('aria-label', 'Has notes');
-    const tip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-    tip.textContent = 'Has notes';
-    mark.prepend(tip);
-    name.appendChild(mark);
-  }
   if (row.links.length) name.appendChild(sourceLink(row));
   name.title = row.summary ? `${summaryTooltip(row)}\nDouble-click to rename` : 'Double-click to rename';
   name.addEventListener('dblclick', (event) => {
@@ -1268,7 +1274,6 @@ window.addEventListener(
       closeTypeMenu();
       const selected = rows.find((row) => row.selected);
       if (selected && selected.status !== 'done' && selected.status !== 'windingDown') {
-        flushNotes();
         post({ type: 'setStatus', id: selected.id, status: 'windingDown' });
       }
       return;
@@ -1435,7 +1440,6 @@ function render() {
   syncTopic();
   syncBrief();
   syncCache();
-  syncNotes();
 }
 
 window.addEventListener('message', (event) => {
@@ -1473,9 +1477,6 @@ window.addEventListener('message', (event) => {
       break;
     case 'repaint':
       repaintTerminal();
-      break;
-    case 'openNotes':
-      openNotes(message.id);
       break;
     case 'cycleSession':
       cycleSession(message.step);
@@ -1565,16 +1566,9 @@ search.addEventListener('keydown', (event) => {
   render();
 });
 document.getElementById('more').addEventListener('click', () => post({ type: 'newSessionMenu' }));
-document.getElementById('notes-toggle').addEventListener('click', () => {
-  notesCollapsed = !notesCollapsed;
-  persist();
-  syncNotes(!notesCollapsed);
-});
-document.getElementById('orcha-toggle').addEventListener('click', () => {
-  orchaCollapsed = !orchaCollapsed;
-  persist();
+document.getElementById('orcha-menu-toggle').addEventListener('click', () => {
+  orchaMenuOpen = !orchaMenuOpen;
   syncOrcha();
-  term?.focus();
 });
 document.getElementById('topic-chip').addEventListener('click', () => post({ type: 'openTopic' }));
 document.getElementById('brief-close').addEventListener('click', () => {
@@ -1584,21 +1578,14 @@ document.getElementById('brief-close').addEventListener('click', () => {
   sendSize();
   term?.focus();
 });
-document.getElementById('notes-source').addEventListener('click', () => {
-  const selected = rows.find((row) => row.selected);
-  if (selected?.links.length) post({ type: 'openLinks', id: selected.id });
-});
-document.getElementById('notes-text').addEventListener('input', () => {
-  clearTimeout(notesTimer);
-  notesTimer = setTimeout(flushNotes, 500);
-});
-document.getElementById('notes-text').addEventListener('blur', flushNotes);
 document.addEventListener('click', (event) => {
   if (!document.getElementById('type-menu').contains(event.target)) closeTypeMenu();
+  if (event.target.isConnected && !document.getElementById('orcha').contains(event.target)) closeOrchaMenu();
 });
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   closeTypeMenu();
+  closeOrchaMenu();
 });
 setInterval(() => {
   if (rows.some((row) => ['windingDown', 'done', 'paused'].includes(row.status))) render();

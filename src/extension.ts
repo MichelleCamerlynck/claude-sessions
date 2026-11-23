@@ -139,7 +139,6 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     onSession('claudeSessions.rename', (id) => view.startRename(id)),
-    onSession('claudeSessions.editNotes', (id) => view.openNotes(id)),
     onSession('claudeSessions.copyId', (id) => view.actions.copyId(id)),
     onSession('claudeSessions.reloadClaude', (id) => view.reloadClaude(id)),
     onSession('claudeSessions.freshOrcha', (id) => freshOrcha(id)),
