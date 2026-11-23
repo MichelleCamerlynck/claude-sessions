@@ -121,16 +121,6 @@ body.usage-open .layout { visibility: hidden; }
 .usage-progress { max-width: 320px; }
 .usage-progress > div { transition: width 0.2s; }
 
-.usage-wake {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 3px;
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 10px;
-  color: var(--u-warn);
-  background: color-mix(in srgb, var(--u-warn) 20%, transparent);
-}
-.row:hover .usage-wake, .row:focus-within .usage-wake { display: none; }
 
 @media (max-width: 560px) {
   .usage-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }

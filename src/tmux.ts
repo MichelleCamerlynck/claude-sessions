@@ -82,6 +82,10 @@ export class Tmux {
     await this.run(['send-keys', '-t', sessionId, 'Enter']);
   }
 
+  screen(sessionId: string): Promise<string> {
+    return this.run(['capture-pane', '-p', '-t', sessionId]);
+  }
+
   async currentPath(sessionId: string): Promise<string | undefined> {
     try {
       return (await this.run(['display-message', '-p', '-t', sessionId, '#{pane_current_path}'])).trim() || undefined;

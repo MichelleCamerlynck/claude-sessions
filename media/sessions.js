@@ -809,6 +809,29 @@ function syncBrief() {
   document.getElementById('brief-body').replaceChildren(...body);
 }
 
+function cacheBadge(cache) {
+  const tokens = tokenCount(cache.amount.tokens);
+  const node = el('span', `cache-badge ${cache.state}`, cache.state === 'cold' ? `❄ ${tokens}` : `⏳ ${cache.minutesLeft}m`);
+  node.title = cacheText(cache);
+  return node;
+}
+
+function cacheText(cache) {
+  const tokens = tokenCount(cache.amount.tokens);
+  const usd = cache.amount.usd ? ` (≈${money(cache.amount.usd)})` : '';
+  if (cache.state === 'cold') return `Cache expired. Your next message re-sends all ${tokens} tokens${usd}. Start a fresh session or /compact if you don't need this context.`;
+  return `Cache expires in ${cache.minutesLeft} min. After that, the next message re-sends ${tokens} tokens${usd}.`;
+}
+
+function syncCache() {
+  const panel = document.getElementById('cache');
+  const row = rows.find((candidate) => candidate.selected);
+  panel.hidden = !row?.cache;
+  if (!row?.cache) return;
+  panel.className = `cache-banner ${row.cache.state}`;
+  document.getElementById('cache-body').textContent = cacheText(row.cache);
+}
+
 function syncTopic() {
   const panel = document.getElementById('topic');
   const shown = Boolean(topic) && rows.some((row) => row.selected);
@@ -1112,7 +1135,7 @@ function renderBlock(status, block) {
 }
 
 function renderRow(row) {
-  const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}${row.needsYou ? ' needs-you' : ''}${row.stale ? ' stale' : ''}${row.group ? ' grouped' : ''}`);
+  const node = el('div', `row${row.selected ? ' selected' : ''}${row.running ? '' : ' dormant-row'}${row.needsYou ? ' needs-you' : ''}${row.stale ? ' stale' : ''}${row.cache ? ` cache-${row.cache.state}` : ''}${row.group ? ' grouped' : ''}`);
   node.setAttribute('role', 'button');
   node.tabIndex = 0;
   node.dataset.vscodeContext = JSON.stringify({
@@ -1167,7 +1190,7 @@ function renderRow(row) {
     text.appendChild(bar);
   }
   node.appendChild(text);
-  if (row.wake) node.appendChild(usageView.badge(row.wake));
+  if (row.cache) node.appendChild(cacheBadge(row.cache));
   node.appendChild(hoverActions(row));
 
   const select = () => post({ type: 'select', id: row.id, via: 'click' });
@@ -1411,6 +1434,7 @@ function render() {
   syncOrcha();
   syncTopic();
   syncBrief();
+  syncCache();
   syncNotes();
 }
 

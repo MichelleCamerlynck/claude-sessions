@@ -4,6 +4,8 @@ import * as path from 'path';
 import { mergeLinks } from './links';
 
 export const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
+export const KEEPALIVE_PROMPT = '[keepalive] Claude Sessions is keeping the prompt cache warm. Do nothing and reply with just: ok';
+const isKeepalive = (text: string) => text.startsWith('[keepalive]');
 
 export interface TranscriptSummary {
   title?: string;
@@ -34,7 +36,7 @@ function collectTitles(entries: Record<string, unknown>[]): TitleSources {
   for (const entry of entries) {
     if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') sources.customTitle = entry.customTitle;
     if (entry.type === 'ai-title' && typeof entry.aiTitle === 'string') sources.aiTitle = entry.aiTitle;
-    if (entry.type === 'last-prompt' && typeof entry.lastPrompt === 'string') sources.lastPrompt = entry.lastPrompt;
+    if (entry.type === 'last-prompt' && typeof entry.lastPrompt === 'string' && !isKeepalive(entry.lastPrompt)) sources.lastPrompt = entry.lastPrompt;
   }
   return sources;
 }
@@ -62,7 +64,7 @@ function promptText(content: unknown): string | undefined {
 function userPrompt(entry: Record<string, unknown>): string | undefined {
   if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) return undefined;
   const content = promptText((entry.message as { content?: unknown } | undefined)?.content)?.trim();
-  if (!content || content.startsWith('<local-command') || content.startsWith('[Request interrupted')) return undefined;
+  if (!content || content.startsWith('<local-command') || content.startsWith('[Request interrupted') || isKeepalive(content)) return undefined;
   const command = /<command-name>([^<]*)<\/command-name>/.exec(content)?.[1];
   if (command) return `${command} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(content)?.[1] ?? ''}`.trim();
   return content.startsWith('<') && !content.startsWith('<pasted_content') ? undefined : content;
@@ -308,4 +310,16 @@ export async function readLinesFrom(file: string, start: number, end: number, on
     pending = tail.length ? [tail] : [];
   }
   return offset;
+}
+
+export function trailingKeepalives(text: string): number {
+  let count = 0;
+  for (const entry of parseLines(text).reverse()) {
+    if (entry.type !== 'user' || entry.isMeta || entry.isSidechain) continue;
+    const content = promptText((entry.message as { content?: unknown } | undefined)?.content)?.trim();
+    if (!content || content.startsWith('<')) continue;
+    if (!isKeepalive(content)) break;
+    count++;
+  }
+  return count;
 }

@@ -667,3 +667,27 @@ footer {
 .topic-suggest { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 11px; color: var(--vscode-descriptionForeground); }
 .topic-suggest-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topic-suggest .orcha-link { flex-shrink: 0; font-size: 11px; }
+
+.cache-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 10px;
+  font-weight: 600;
+}
+.cache-badge.cold { color: var(--vscode-editor-background); background: var(--vscode-editorWarning-foreground, #cca700); }
+.cache-badge.expiring { color: var(--vscode-editorWarning-foreground, #cca700); border: 1px solid currentColor; }
+.row.cache-cold { box-shadow: inset 3px 0 0 var(--vscode-editorWarning-foreground, #cca700); }
+.row:hover .cache-badge, .row:focus-within .cache-badge { display: none; }
+
+.cache-banner {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+.cache-banner[hidden] { display: none; }
+.cache-banner.cold { font-weight: 600; color: var(--vscode-editor-background); background: var(--vscode-editorWarning-foreground, #cca700); }
+.cache-banner.expiring { color: var(--vscode-editorWarning-foreground, #cca700); background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 12%, transparent); }

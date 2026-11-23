@@ -1,4 +1,4 @@
-const USAGE_RANGES = [7, 30, 90];
+const USAGE_RANGES = [0, 7, 30, 90];
 const USAGE_CAUSES = {
   start: 'Session start',
   idle: 'Idle past TTL',
@@ -117,7 +117,7 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
       segmented('Show costs in', [['usd', '$'], ['tok', 'Tokens']], unit, setUnit),
       segmented(
         'Time range',
-        USAGE_RANGES.map((days) => [days, `${days}d`]),
+        USAGE_RANGES.map((days) => [days, days ? `${days}d` : 'Today']),
         range,
         (days) => {
           range = days;
@@ -185,7 +185,7 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
     };
     const node = h('div', 'usage-tiles');
     node.append(
-      tile('Spend', fmt(t.spend), unit === 'usd' ? `~${money(t.perDay.usd)}/day · API-equivalent` : `${percent(t.readShare)} cache read`),
+      tile('Spend', fmt(t.spend), unit === 'usd' ? (report.rangeDays ? `~${money(t.perDay.usd)}/day · API-equivalent` : 'Since midnight · API-equivalent') : `${percent(t.readShare)} cache read`),
       tile('Rewrites', fmt(t.rewrites), `${percent(t.rewriteShare)} of Opus cache writes`, 'alert'),
       tile('Fable', fmt(t.fable), `${percent(t.fableMainShare)} from switched sessions`, 'warn'),
       tile('Context', tokenCount(t.avgContext), 'avg per request'),
@@ -506,18 +506,12 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
     root.scrollTop = scrollTop;
   }
 
-  function badge(amount) {
-    const node = h('span', 'usage-wake', unit === 'usd' ? money(amount.usd) : tokenCount(amount.tokens));
-    node.title = `${WAKE_TOOLTIP} ${money(amount.usd)} · ${tokenCount(amount.tokens)} tokens`;
-    return node;
-  }
-
   document.getElementById('usage-open').addEventListener('click', open);
   document.addEventListener('keydown', (event) => {
     if (isOpen && event.key === 'Escape') close();
   });
 
-  return { state, update, badge, open, close, isOpen: () => isOpen };
+  return { state, update, open, close, isOpen: () => isOpen };
 }
 
 function money(usd) {

@@ -156,12 +156,15 @@ export function startOfWeek(t: number): number {
   return date.getTime();
 }
 
-function bucketStarts(from: number, now: number, daily: boolean): number[] {
+type Granularity = 'hour' | 'day' | 'week';
+
+function bucketStarts(from: number, now: number, granularity: Granularity): number[] {
   const starts: number[] = [];
-  const date = new Date(daily ? startOfDay(from) : startOfWeek(from));
+  const date = new Date(granularity === 'week' ? startOfWeek(from) : startOfDay(from));
   while (date.getTime() <= now) {
     starts.push(date.getTime());
-    date.setDate(date.getDate() + (daily ? 1 : 7));
+    if (granularity === 'hour') date.setHours(date.getHours() + 1);
+    else date.setDate(date.getDate() + (granularity === 'day' ? 1 : 7));
   }
   return starts;
 }
@@ -174,6 +177,10 @@ function bucketIndex(starts: number[], t: number): number {
 
 function dayLabel(t: number): string {
   return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function hourLabel(t: number): string {
+  return new Date(t).toTimeString().slice(0, 5);
 }
 
 export function lastReset(now: number, day: string, time: string): number {
@@ -196,11 +203,15 @@ export function lastMainRequests(rows: UsageRow[]): Map<string, Request> {
   return last;
 }
 
-export function wakeUpCost(last: Request | undefined, prices: Prices, now: number): Amount | null {
-  if (!last || now - last.t <= last.ttlMs) return null;
+export function rewarmCost(last: Request, prices: Prices): Amount {
   const price = priceFor(last.model, prices);
   const usd = price ? (last.ctx * price.input * 2 * (last.fast ? 2 : 1)) / 1e6 : 0;
   return { usd, tokens: last.ctx };
+}
+
+export function wakeUpCost(last: Request | undefined, prices: Prices, now: number): Amount | null {
+  if (!last || now - last.t <= last.ttlMs) return null;
+  return rewarmCost(last, prices);
 }
 
 interface SessionTotals {
@@ -235,13 +246,15 @@ function mergeTotals(target: SessionTotals | undefined, totals: SessionTotals): 
 
 export function buildReport(rows: UsageRow[], options: ReportOptions): UsageReport {
   const { now, rangeDays, prices } = options;
-  const from = now - rangeDays * DAY_MS;
+  const today = rangeDays === 0;
+  const from = today ? startOfDay(now) : now - rangeDays * DAY_MS;
+  const days = today ? 1 : rangeDays;
   const sessionsById = new Map(options.sessions.map((session) => [session.claudeSessionId, session]));
   const daily = rangeDays <= 7;
-  const starts = bucketStarts(from, now, daily);
+  const starts = bucketStarts(from, now, today ? 'hour' : daily ? 'day' : 'week');
   const buckets: UsageReport['buckets'] = starts.map((start, i) => ({
     start,
-    label: dayLabel(start),
+    label: today ? hourLabel(start) : dayLabel(start),
     partial: i === starts.length - 1,
     byType: { input: zero(), write: zero(), read: zero(), output: zero() },
     byModel: { opus: zero(), sonnet: zero(), haiku: zero(), fable: zero(), other: zero() },
@@ -264,7 +277,7 @@ export function buildReport(rows: UsageRow[], options: ReportOptions): UsageRepo
   const sessionTotals = new Map<string, SessionTotals>();
   const subagentGroups = new Map<string, { type: string; model: string; runs: Set<string>; total: Amount; opusUsd: number; sonnetUsd: number }>();
   const baselineFrom = Math.min(from, now - BASELINE_MIN_DAYS * DAY_MS);
-  const baselineStarts = bucketStarts(baselineFrom, now, false);
+  const baselineStarts = bucketStarts(baselineFrom, now, 'week');
   const baselineByWeek = baselineStarts.map(() => [] as number[]);
   const baselineInRange: number[] = [];
   const baselineCostInRange: number[] = [];
@@ -369,7 +382,7 @@ export function buildReport(rows: UsageRow[], options: ReportOptions): UsageRepo
     requests,
     tiles: {
       spend: total,
-      perDay: scaled(total, 1 / rangeDays),
+      perDay: scaled(total, 1 / days),
       readShare: total.tokens ? readTokens / total.tokens : 0,
       rewrites: rewriteTotal,
       rewriteShare: opusMainWrites ? rewriteTotal.tokens / opusMainWrites : 0,
@@ -408,7 +421,7 @@ export function buildReport(rows: UsageRow[], options: ReportOptions): UsageRepo
         total: group.total,
         perRun: scaled(group.total, 1 / group.runs.size),
       })),
-      sonnetSavingPerMonth: (saving * 30) / rangeDays,
+      sonnetSavingPerMonth: (saving * 30) / days,
     },
   };
 }

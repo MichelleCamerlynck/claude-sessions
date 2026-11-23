@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -59,14 +60,18 @@ import {
   readRange,
   recentTurns,
   titleSources,
+  trailingKeepalives,
   transcriptView,
+  KEEPALIVE_PROMPT,
 } from './transcripts';
 import { PtyBridge } from './ptyBridge';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { Tmux, versionMismatch } from './tmux';
 import { TodoStore } from './todos';
-import { Amount, buildReport, SessionInfo, wakeUpCost } from './usage/aggregate';
+import { buildReport, Prices, SessionInfo } from './usage/aggregate';
+import { CacheWarmth, cacheWarmth, MAX_PINGS, pingDue, promptIsEmpty, willPing, worthWarning } from './cacheWarmth';
 import { mergePrices, UsageService } from './usage/usageService';
+import { emptyFileScan, Request, scanLine } from './usage/scan';
 
 type ViewMessage =
   | { type: 'ready' }
@@ -151,6 +156,8 @@ function itemStamps(root: string): string {
 
 const POLL_MS = 2000;
 const USAGE_POLL_MS = 5 * 60 * 1000;
+const KEEPALIVE_TAIL_BYTES = 256 * 1024;
+const PING_HIDE_MS = 3 * 60 * 1000;
 const TMUX_VERSION_CHECK_MS = 60_000;
 const FAILED_ATTACH_MS = 2000;
 const EMPTY_ROOTS_TTL_MS = 30_000;
@@ -214,6 +221,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private readonly briefing = new Map<string, { file: string; activityAt: number }>();
   private readonly briefGenerating = new Set<string>();
   private readonly briefFailures = new Map<string, string>();
+  private readonly cacheWarned = new Map<string, number>();
+  private readonly pinging = new Map<string, { at: number; wasSeen: boolean }>();
+  private readonly apiCalls = new Map<string, { size: number; request?: Request }>();
   private readonly planner = new Planner();
   private topics?: TopicSummary[];
   private topicsFetchedAt = 0;
@@ -401,6 +411,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         return [record.id, kept ?? readLive(record.id)];
       }),
     );
+    this.hidePings(previous);
     this.trackClaudeSessions();
     if ([...previous].some(([id, state]) => state === 'working' && this.stateOf(id) !== 'working')) this.usage.refresh();
     this.watchTranscripts();
@@ -418,6 +429,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     await this.refreshOrcha();
     this.syncTranscript();
     this.syncTopicDetail();
+    this.keepCachesWarm();
     this.render();
   }
 
@@ -1523,25 +1535,103 @@ export class SessionsView implements vscode.WebviewViewProvider {
     return this.running.has(id) && this.stateOf(id) === 'working';
   }
 
-  private transcriptModifiedAt(id: string): number {
-    const file = this.live.get(id)?.transcriptPath;
-    if (!file) return 0;
+  // Claude Code also appends bookkeeping entries to idle transcripts, so only an API call proves the cache was refreshed.
+  private lastApiCall(record: SessionRecord): Request | undefined {
+    const file = this.live.get(record.id)?.transcriptPath;
+    if (!file) return this.usage.lastRequest(resumeId(record));
     try {
-      return fs.statSync(file).mtimeMs;
+      const size = fs.statSync(file).size;
+      const cached = this.apiCalls.get(file);
+      if (cached?.size === size) return cached.request;
+      const scan = emptyFileScan(resumeId(record), null, null);
+      for (const line of readRange(file, Math.max(0, size - KEEPALIVE_TAIL_BYTES), size).split('\n')) scanLine(line, scan);
+      const request = scan.requests.at(-1) ?? this.usage.lastRequest(resumeId(record));
+      this.apiCalls.set(file, { size, request });
+      return request;
     } catch {
-      return 0;
+      return this.usage.lastRequest(resumeId(record));
     }
   }
 
-  private wakeCost(record: SessionRecord, prices = this.usageSettings().prices): Amount | null {
-    if (record.status === 'done' || this.turnRunning(record.id)) return null;
-    const last = this.usage.lastRequest(resumeId(record));
-    const now = Date.now();
-    if (last && now - last.t > last.ttlMs) {
-      const modifiedAt = this.transcriptModifiedAt(record.id);
-      if (modifiedAt > last.t && now - modifiedAt <= last.ttlMs) return null;
+  private warmth(record: SessionRecord, prices = this.usageSettings().prices, now = Date.now()): CacheWarmth | undefined {
+    if (record.status === 'done' || this.turnRunning(record.id)) return undefined;
+    return cacheWarmth(this.lastApiCall(record), prices, now);
+  }
+
+  private cacheRow(record: SessionRecord, prices: Prices, now: number) {
+    const warmth = this.warmth(record, prices, now);
+    if (!warmth) return undefined;
+    if (warmth.state === 'cold') return { state: warmth.state, amount: warmth.amount };
+    return { state: warmth.state, amount: warmth.amount, minutesLeft: Math.max(1, Math.ceil((warmth.expiresAt - now) / 60_000)) };
+  }
+
+  private trailingPings(id: string): number {
+    const file = this.live.get(id)?.transcriptPath;
+    if (!file) return MAX_PINGS;
+    try {
+      const size = fs.statSync(file).size;
+      return trailingKeepalives(readRange(file, Math.max(0, size - KEEPALIVE_TAIL_BYTES), size));
+    } catch {
+      return MAX_PINGS;
     }
-    return wakeUpCost(last, prices, now);
+  }
+
+  // The ping's own turn would otherwise look like new activity: summaries, gap fills and the "needs you" flag.
+  private hidePings(previous: Map<string, ReturnType<SessionsView['stateOf']>>): void {
+    const now = Date.now();
+    for (const [id, ping] of this.pinging) {
+      if (now - ping.at > PING_HIDE_MS) {
+        this.pinging.delete(id);
+        continue;
+      }
+      if (previous.has(id)) previous.set(id, this.stateOf(id));
+      const record = this.store.get(id);
+      const activity = this.activityAt(id);
+      if (ping.wasSeen && record && activity && (!record.seenAt || Date.parse(activity) > Date.parse(record.seenAt))) {
+        this.store.update(id, { seenAt: new Date().toISOString() });
+      }
+    }
+  }
+
+  private async ping(record: SessionRecord, pingsSoFar: number): Promise<void> {
+    const id = record.id;
+    const input = this.attentionInputs().find((candidate) => candidate.id === id);
+    this.pinging.set(id, { at: Date.now(), wasSeen: Boolean(input && !needsAttention(input)) });
+    const screen = await this.tmux.screen(id).catch(() => '');
+    if (!promptIsEmpty(screen)) {
+      this.pinging.delete(id);
+      return;
+    }
+    await this.tmux.sendLine(id, KEEPALIVE_PROMPT);
+    this.events.log('keepalive', { id, ping: pingsSoFar + 1 });
+  }
+
+  private keepCachesWarm(): void {
+    const { prices } = this.usageSettings();
+    const now = Date.now();
+    for (const record of this.store.all()) {
+      if (record.status !== 'active' || !this.running.has(record.id) || this.pinging.has(record.id)) continue;
+      const state = this.stateOf(record.id);
+      if (state !== 'idle' && state !== 'done' && state !== 'interrupted') continue;
+      const warmth = this.warmth(record, prices, now);
+      if (!worthWarning(warmth)) continue;
+      const pings = this.trailingPings(record.id);
+      if (pingDue(warmth, pings, now)) {
+        void this.ping(record, pings).catch((error) => this.events.log('keepalive-failed', { id: record.id, error: String(error) }));
+        continue;
+      }
+      if (willPing(warmth, pings) || this.cacheWarned.get(record.id) === warmth.expiresAt) continue;
+      this.cacheWarned.set(record.id, warmth.expiresAt);
+      const minutes = Math.max(1, Math.round((warmth.expiresAt - now) / 60_000));
+      const name = this.displayName(record.id) ?? 'A Claude session';
+      execFile(
+        'terminal-notifier',
+        ['-title', 'Claude cache expiring', '-subtitle', name, '-message', `Cache expires in ${minutes} min. After that, the next message re-sends ${Math.round(warmth.amount.tokens / 1000)}k tokens.`, '-group', `claude-cache-${record.id}`, '-activate', 'com.microsoft.VSCode'],
+        (error) => {
+          if (error) this.events.log('cache-warning-failed', { id: record.id, error: error.message });
+        },
+      );
+    }
   }
 
   private postUsage(): void {
@@ -1672,7 +1762,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
         running: this.running.has(record.id),
         state: this.stateOf(record.id),
         selected: record.id === this.selected,
-        wake: this.wakeCost(record, prices),
+        cache: this.cacheRow(record, prices, now),
       };
     });
     const count = rows.filter((row) => row.needsYou).length;
@@ -1778,6 +1868,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
       <svg class="brief-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>
       <div id="brief-body" class="brief-body"></div>
       <button id="brief-close" class="icon-button" title="Dismiss" aria-label="Dismiss the brief"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 2l6 6M8 2l-6 6"/></svg></button>
+    </header>
+    <header id="cache" class="cache-banner" hidden>
+      <span id="cache-body"></span>
     </header>
     <div class="terminal-wrap">
       <div id="terminal" class="terminal"></div>
