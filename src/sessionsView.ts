@@ -44,6 +44,7 @@ import {
   readOrchaItem,
   supportsOrchaLink,
 } from './orcha';
+import { PrTitles } from './prTitles';
 import { collectCreatedPrs, CreatedPrs, emptyCreatedPrs } from './createdPrs';
 import { sessionsToRestore } from './restore';
 import {
@@ -245,6 +246,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private orcha?: { item: OrchaItem; statusModifiedAt?: number };
   private readonly orchaScans = new Map<string, { offset: number; mentions: OrchaMentions; created: CreatedPrs }>();
   private orchaScanning = false;
+  private readonly prTitles = new PrTitles(() => this.render());
   private readonly disposables: vscode.Disposable[];
   private tmuxVersionCheckedAt = 0;
   private tmuxVersionChecking = false;
@@ -621,14 +623,18 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private orchaPanel() {
     if (!this.orcha) {
       const prs = this.createdPrs();
-      return prs.length ? { slug: '', blockers: [], prs, files: [], worktrees: [] } : null;
+      return prs.length ? { slug: '', blockers: [], prs: this.namedPrs(prs), files: [], worktrees: [] } : null;
     }
     const { folder, slug, stage, next, nextStep, waitingOn, blockers, prs } = this.orcha.item;
     const files = ORCHA_FILES.filter((file) => fs.existsSync(path.join(folder, file)));
     const worktrees = this.orcha.item.worktrees.filter((worktree) => fs.existsSync(worktree));
     const { statusModifiedAt } = this.orcha;
     const updatedAt = statusModifiedAt ? new Date(statusModifiedAt).toISOString() : undefined;
-    return { slug, stage, next: next ?? nextStep, waitingOn, blockers, prs, files, worktrees, updatedAt };
+    return { slug, stage, next: next ?? nextStep, waitingOn, blockers, prs: this.namedPrs(prs), files, worktrees, updatedAt };
+  }
+
+  private namedPrs(prs: OrchaPr[]) {
+    return prs.map((pr) => ({ ...pr, githubTitle: this.prTitles.get(pr.url) }));
   }
 
   private async openOrchaWorktree(worktree: string): Promise<void> {
@@ -1835,7 +1841,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     <header id="orcha" class="orcha" hidden>
       <div class="orcha-line">
         <span id="orcha-waiting" class="orcha-waiting" hidden></span>
-        <span id="orcha-next" class="orcha-next"></span>
+        <div id="orcha-next" class="orcha-next" role="button" tabindex="0" aria-expanded="false"></div>
         <i id="orcha-blocked" class="orcha-blocked" hidden></i>
         <button id="orcha-menu-toggle" class="orcha-pill" aria-haspopup="true" aria-expanded="false"><span id="orcha-menu-label"></span><svg class="chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg></button>
       </div>

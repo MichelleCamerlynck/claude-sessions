@@ -526,7 +526,7 @@ footer {
   font-size: 12px;
 }
 .orcha[hidden] { display: none; }
-.orcha-line { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px 0 12px; }
+.orcha-line { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px 4px 12px; box-sizing: border-box; }
 .orcha-waiting {
   flex-shrink: 0;
   font-size: 10px;
@@ -540,7 +540,20 @@ footer {
 }
 .orcha-waiting[hidden] { display: none; }
 .orcha-waiting.user { border-color: transparent; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
-.orcha-next { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.orcha-next {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.orcha-next[hidden] { display: none; }
+.orcha-next.expanded { display: block; max-height: 30vh; overflow-y: auto; }
+.orcha-line:has(.orcha-next[hidden]) { justify-content: flex-end; }
 .orcha-blocked { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--interrupted); }
 .orcha-blocked[hidden] { display: none; }
 .orcha-pill {
@@ -609,6 +622,7 @@ footer {
   cursor: pointer;
 }
 .orcha-pr-open:hover .orcha-pr-title { text-decoration: underline; }
+.orcha-pr-about { display: block; margin-top: 1px; font-size: 11px; line-height: 1.4; color: var(--vscode-descriptionForeground); }
 .orcha-pr-number { margin-left: 6px; font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
 .orcha-review {
   flex-shrink: 0;

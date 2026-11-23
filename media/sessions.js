@@ -57,6 +57,7 @@ let topicsAvailable = false;
 let orchaMenuOpen = false;
 let orchaMergedShown = false;
 let orchaMenuFor = null;
+let orchaNextExpanded = false;
 let listWidth = saved.listWidth ?? 260;
 let listHidden = saved.listHidden ?? false;
 let renaming = null;
@@ -703,8 +704,10 @@ function orchaPrRow(pr) {
   row.appendChild(el('span', `pr-state ${pr.state ?? 'unknown'}`, pr.state ?? 'pr'));
   const open = el('button', 'orcha-pr-open');
   open.title = pr.url;
-  open.appendChild(el('span', 'orcha-pr-title', pr.title ?? prNumber(pr)));
-  if (pr.title) open.appendChild(el('span', 'orcha-pr-number', prNumber(pr)));
+  const headline = pr.githubTitle ?? pr.title;
+  open.appendChild(el('span', 'orcha-pr-title', headline ?? prNumber(pr)));
+  if (headline) open.appendChild(el('span', 'orcha-pr-number', prNumber(pr)));
+  if (pr.githubTitle && pr.title && pr.title !== pr.githubTitle) open.appendChild(el('span', 'orcha-pr-about', pr.title));
   open.addEventListener('click', () => post({ type: 'openLink', url: pr.url }));
   row.appendChild(open);
   if (pr.state === 'draft') {
@@ -784,6 +787,7 @@ function syncOrcha() {
     orchaMenuFor = selected.id;
     orchaMenuOpen = false;
     orchaMergedShown = false;
+    orchaNextExpanded = false;
   }
   panel.hidden = false;
   const waiting = document.getElementById('orcha-waiting');
@@ -792,7 +796,10 @@ function syncOrcha() {
   waiting.className = `orcha-waiting ${orcha.waitingOn ?? ''}`;
   const next = document.getElementById('orcha-next');
   next.textContent = orcha.next ?? '';
-  next.title = orcha.next ?? '';
+  next.hidden = !orcha.next;
+  next.title = orchaNextExpanded ? 'Click to shorten' : 'Click to show the whole next step';
+  next.classList.toggle('expanded', orchaNextExpanded);
+  next.setAttribute('aria-expanded', String(orchaNextExpanded));
   const marker = document.getElementById('orcha-blocked');
   marker.hidden = !orcha.blockers.length;
   marker.title = orcha.blockers.length ? `Blocked: ${orcha.blockers.join(' · ')}` : '';
@@ -1566,6 +1573,20 @@ search.addEventListener('keydown', (event) => {
   render();
 });
 document.getElementById('more').addEventListener('click', () => post({ type: 'newSessionMenu' }));
+function toggleOrchaNext() {
+  orchaNextExpanded = !orchaNextExpanded;
+  syncOrcha();
+  sendSize();
+}
+document.getElementById('orcha-next').addEventListener('click', () => {
+  toggleOrchaNext();
+  term?.focus();
+});
+document.getElementById('orcha-next').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  event.preventDefault();
+  toggleOrchaNext();
+});
 document.getElementById('orcha-menu-toggle').addEventListener('click', () => {
   orchaMenuOpen = !orchaMenuOpen;
   syncOrcha();
