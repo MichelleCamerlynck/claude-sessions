@@ -161,6 +161,7 @@ const USAGE_POLL_MS = 5 * 60 * 1000;
 const KEEPALIVE_TAIL_BYTES = 256 * 1024;
 const PING_HIDE_MS = 3 * 60 * 1000;
 const TMUX_VERSION_CHECK_MS = 60_000;
+const REVIEW_DESK_COMMAND = 'reviewDesk.reviewOwnPr';
 const FAILED_ATTACH_MS = 2000;
 const EMPTY_ROOTS_TTL_MS = 30_000;
 const LABEL_HEAD_BYTES = 128 * 1024;
@@ -245,6 +246,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private orchaRootsStamp = '';
   private orchaItems: OrchaItem[] = [];
   private orcha?: { item: OrchaItem; statusModifiedAt?: number };
+  private reviewDesk = false;
   private readonly orchaScans = new Map<string, { offset: number; mentions: OrchaMentions; created: CreatedPrs }>();
   private orchaScanning = false;
   private readonly prDetails = new PrDetails(() => this.render());
@@ -269,7 +271,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
     private readonly orchaRoots: () => Promise<string[]>,
     private readonly claudeNamingSince: string,
     private readonly events: EventLog,
+    private readonly claudeSettings: string | undefined,
   ) {
+    void this.detectReviewDesk();
+    vscode.extensions.onDidChange(() => void this.detectReviewDesk());
     this.actions = new SessionActions(store, tmux, (id) => this.displayName(id), (id) => this.hasActivity(id), events);
     this.bridge = new PtyBridge(
       tmux,
@@ -386,7 +391,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       return;
     }
     if (!(await this.confirmIfBusy(id, 'Reload', 'Restarts Claude on the same conversation. The turn in progress is cut off.'))) return;
-    await this.tmux.respawn(id, record.cwd, claudeCommand(resumeId(record), { resume: true }));
+    await this.tmux.respawn(id, record.cwd, claudeCommand(resumeId(record), { resume: true, settings: this.claudeSettings }));
     if (this.selected === id) this.view?.webview.postMessage({ type: 'focusTerminal' });
   }
 
@@ -674,12 +679,15 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private async reviewPr(url: string): Promise<void> {
     const prs = this.orcha ? this.orcha.item.prs : this.createdPrs();
     if (!this.selected || !prs.some((pr) => pr.url === url)) return;
-    const commands = await vscode.commands.getCommands(true);
-    if (!commands.includes('reviewDesk.reviewOwnPr')) {
-      void vscode.window.showInformationMessage('Review Desk not installed');
-      return;
-    }
-    await vscode.commands.executeCommand('reviewDesk.reviewOwnPr', { prUrl: url, sessionId: this.selected, orchaFolder: this.orcha?.item.folder });
+    if (!this.reviewDesk) return;
+    await vscode.commands.executeCommand(REVIEW_DESK_COMMAND, { prUrl: url, sessionId: this.selected, orchaFolder: this.orcha?.item.folder });
+  }
+
+  private async detectReviewDesk(): Promise<void> {
+    const installed = (await vscode.commands.getCommands(true)).includes(REVIEW_DESK_COMMAND);
+    if (installed === this.reviewDesk) return;
+    this.reviewDesk = installed;
+    this.render();
   }
 
   private noteInterrupt(keystroke: string): void {
@@ -1752,11 +1760,12 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
   private async showNewSessionMenu(): Promise<void> {
+    const hasOrcha = (await this.orchaRoots().catch(() => [])).length > 0;
     const choices = [
       { label: 'New session in folder…', command: 'claudeSessions.newSessionInFolder' },
       { label: 'New session in a new worktree…', command: 'claudeSessions.newSessionInWorktree' },
       { label: 'New session with a first prompt…', command: 'claudeSessions.newSessionWithPrompt' },
-      { label: 'Session for an orcha item…', command: 'claudeSessions.newSessionForOrcha' },
+      ...(hasOrcha ? [{ label: 'Session for an orcha item…', command: 'claudeSessions.newSessionForOrcha' }] : []),
       { label: 'Resume a Claude session…', command: 'claudeSessions.resumeExisting' },
     ];
     const picked = await vscode.window.showQuickPick(choices, { placeHolder: 'Start a session' });
@@ -1808,6 +1817,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       brief: this.briefPanel(),
       topic: this.topicPanel(),
       topicsAvailable: Boolean(this.topics),
+      reviewDesk: this.reviewDesk,
       todos: this.todoRows(),
       terminal: this.terminalSettings(),
     });

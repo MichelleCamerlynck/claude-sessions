@@ -5,7 +5,11 @@
   "publisher": "chelle",
   "version": "0.1.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MichelleCamerlynck/claude-sessions.git"
+  },
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -293,6 +297,11 @@
           "default": "09:00",
           "pattern": "^\\d{1,2}:\\d{2}$",
           "description": "Local time (HH:MM) the weekly Fable allowance resets."
+        },
+        "claudeSessions.liveStateHooks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run sessions with the bundled hooks that report each session's state (working, needs you, done) to the sidebar. Turn off only if your own Claude Code hooks already write ~/.claude/vscode-sessions/live/. Applies to sessions started or resumed after a window reload."
         }
       }
     },
@@ -475,6 +484,10 @@
         {
           "command": "claudeSessions.freshOrcha",
           "when": "false"
+        },
+        {
+          "command": "claudeSessions.newSessionForOrcha",
+          "when": "claudeSessions.hasOrcha"
         }
       ]
     },
@@ -534,7 +547,7 @@
     "vendor": "mkdir -p media/vendor && cp node_modules/@xterm/xterm/lib/xterm.js node_modules/@xterm/xterm/css/xterm.css node_modules/@xterm/addon-fit/lib/addon-fit.js node_modules/@xterm/addon-web-links/lib/addon-web-links.js node_modules/@xterm/addon-clipboard/lib/addon-clipboard.js media/vendor/",
     "compile": "npm run vendor && tsc -p .",
     "watch": "tsc -watch -p .",
-    "package": "vsce package --no-dependencies --skip-license --allow-missing-repository -o claude-sessions.vsix",
+    "package": "vsce package --no-dependencies --allow-missing-repository -o claude-sessions.vsix",
     "install-local": "npm run compile && npm run package && code --install-extension claude-sessions.vsix --force",
     "test": "tsc -p . && node --test \"out/test/**/*.test.js\""
   },

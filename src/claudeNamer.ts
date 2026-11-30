@@ -6,7 +6,7 @@ const SEED_EXAMPLES = [
   'i-pw-route',
   'i-pf-barcode-shuffle',
   'b-hazchem-loc',
-  'b-dave-tag',
+  'b-label-tag',
   'm-incident-prep',
   'm-vs-code-terminal',
   'm-clean-up-orcha',

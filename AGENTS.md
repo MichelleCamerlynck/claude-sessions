@@ -34,7 +34,7 @@ After `install-local`, run "Developer: Reload Window" in VS Code.
 
 ## Outside this repo
 
-- **Live state comes from a Claude Code hook.** `~/.claude/claude-tab-state.sh` writes `~/.claude/vscode-sessions/live/<session-id>.json` (`state`, `title`, `updatedAt`) for sessions whose env has `CLAUDE_SESSIONS_ID`. Without it every row stays idle.
+- **Live state comes from Claude Code hooks.** `media/hooks/live-state.py` writes `~/.claude/vscode-sessions/live/<session-id>.json` (`state`, `title`, `updatedAt`, `transcriptPath`) for sessions whose env has `CLAUDE_SESSIONS_ID`. Sessions start with `claude --settings <globalStorage>/hook-settings.json`, built by `src/hookSettings.ts`. `claudeSessions.liveStateHooks: false` turns them off for setups whose own hooks write these files. Without either, every row stays idle.
 - **tmux** must be on the PATH. Sessions run on a private server: `tmux -L claude-sessions`.
 
 ## Tests

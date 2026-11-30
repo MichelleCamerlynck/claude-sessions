@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { EventLog } from './eventLog';
 import { claudeCommand, LaunchOptions, resumeId } from './claudeCommand';
+import { writeHookSettings } from './hookSettings';
 import { findOrchaRoots, listOrchaItems } from './orcha';
 import { SessionRecord, SessionStatus, SessionStore, SessionType } from './sessionStore';
 import { SessionsView } from './sessionsView';
@@ -64,12 +65,21 @@ export function activate(context: vscode.ExtensionContext): void {
   const store = new SessionStore(path.join(context.globalStorageUri.fsPath, 'records'));
   const events = new EventLog(path.join(context.globalStorageUri.fsPath, 'events.jsonl'));
   const tmux = new Tmux(vscode.Uri.joinPath(context.extensionUri, 'media', 'tmux.conf').fsPath);
+  tmux.clientVersion().then((version) => {
+    if (!version) vscode.window.showWarningMessage('Claude Sessions needs tmux. Install it with `brew install tmux`, then reload the window.');
+  });
+  const claudeSettings = vscode.workspace.getConfiguration('claudeSessions').get<boolean>('liveStateHooks', true)
+    ? writeHookSettings(
+        path.join(context.globalStorageUri.fsPath, 'hook-settings.json'),
+        vscode.Uri.joinPath(context.extensionUri, 'media', 'hooks', 'live-state.py').fsPath,
+      )
+    : undefined;
 
   const resume = async (id: string, autoReason?: string) => {
     const record = store.get(id);
     if (!record) return;
     try {
-      await tmux.start(id, record.cwd, claudeCommand(resumeId(record), { resume: true }));
+      await tmux.start(id, record.cwd, claudeCommand(resumeId(record), { resume: true, settings: claudeSettings }));
       events.log('resume', { id, ...(autoReason && { auto: true, reason: autoReason }) });
     } catch (error) {
       vscode.window.showErrorMessage(`Could not resume the session: ${(error as Error).message}`);
@@ -89,12 +99,22 @@ export function activate(context: vscode.ExtensionContext): void {
     claudeNamingSince = new Date().toISOString();
     context.globalState.update(CLAUDE_NAMING_SINCE_KEY, claudeNamingSince);
   }
-  const view = new SessionsView(context.extensionUri, store, tmux, resume, orchaRoots, claudeNamingSince, events);
+  const view = new SessionsView(context.extensionUri, store, tmux, resume, orchaRoots, claudeNamingSince, events, claudeSettings);
+
+  const updateHasOrcha = async () =>
+    vscode.commands.executeCommand('setContext', 'claudeSessions.hasOrcha', (await orchaRoots()).length > 0);
+  void updateHasOrcha();
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void updateHasOrcha()),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('claudeSessions.orchaRoots')) void updateHasOrcha();
+    }),
+  );
 
   const start = async (cwd: string, options: LaunchOptions = {}, extras: Partial<SessionRecord> = {}, source = 'new') => {
     const id = crypto.randomUUID();
     try {
-      await tmux.start(id, cwd, claudeCommand(id, options));
+      await tmux.start(id, cwd, claudeCommand(id, { ...options, settings: claudeSettings }));
     } catch (error) {
       vscode.window.showErrorMessage(`Could not start a session: ${(error as Error).message}`);
       return;
@@ -217,7 +237,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!picked) return;
     const { id, cwd } = picked.transcript;
     try {
-      await tmux.start(id, cwd!, claudeCommand(id, { resume: true }));
+      await tmux.start(id, cwd!, claudeCommand(id, { resume: true, settings: claudeSettings }));
     } catch (error) {
       vscode.window.showErrorMessage(`Could not resume the session: ${(error as Error).message}`);
       return;

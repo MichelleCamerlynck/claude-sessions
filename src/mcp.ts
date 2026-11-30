@@ -14,7 +14,7 @@ const anchorParams = {
 const TOOLS = [
   {
     name: 'todo_list',
-    description: "Chelle's micro-todo list in order: id, text and the Claude Sessions id it was added from (sessionId).",
+    description: "The user's micro-todo list in order: id, text and the Claude Sessions id it was added from (sessionId).",
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -83,7 +83,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       protocolVersion: (params.protocolVersion as string) ?? '2025-06-18',
       capabilities: { tools: {} },
       serverInfo: { name: 'claude-sessions-todos', version: '0.1.0' },
-      instructions: "Chelle's micro-todo list in the Claude Sessions sidebar: small ordered 'check this next' items, separate from the day planner.",
+      instructions: "The user's micro-todo list in the Claude Sessions sidebar: small ordered 'check this next' items.",
     });
   }
   if (method === 'ping') return reply(id, {});

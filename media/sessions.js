@@ -54,6 +54,7 @@ let orcha = null;
 let brief = null;
 let topic = null;
 let topicsAvailable = false;
+let reviewDesk = false;
 let orchaMenuOpen = false;
 let orchaMergedShown = false;
 let orchaMenuFor = null;
@@ -718,7 +719,7 @@ function orchaPrRow(pr) {
   if (pr.githubTitle && pr.title && pr.title !== pr.githubTitle) open.appendChild(el('span', 'orcha-pr-about', pr.title));
   open.addEventListener('click', () => post({ type: 'openLink', url: pr.url }));
   row.appendChild(open);
-  if (!prFinished(pr)) {
+  if (reviewDesk && !prFinished(pr)) {
     const review = el('button', 'orcha-review', 'Review');
     review.title = `Review ${pr.url} in Review Desk`;
     review.addEventListener('click', () => {
@@ -1463,7 +1464,7 @@ window.addEventListener('message', (event) => {
     case 'state': {
       ensureTerminal(message.terminal);
       terminalFont = message.terminal;
-      const json = JSON.stringify([message.rows, message.orcha, message.brief, message.topic, message.topicsAvailable, message.todos]);
+      const json = JSON.stringify([message.rows, message.orcha, message.brief, message.topic, message.topicsAvailable, message.reviewDesk, message.todos]);
       if (json === lastRowsJson) break;
       lastRowsJson = json;
       rows = message.rows;
@@ -1471,6 +1472,7 @@ window.addEventListener('message', (event) => {
       brief = message.brief;
       topic = message.topic;
       topicsAvailable = message.topicsAvailable;
+      reviewDesk = message.reviewDesk;
       todos = message.todos;
       unfoldSelectedGroup();
       render();
