@@ -718,7 +718,7 @@ function orchaPrRow(pr) {
   if (pr.githubTitle && pr.title && pr.title !== pr.githubTitle) open.appendChild(el('span', 'orcha-pr-about', pr.title));
   open.addEventListener('click', () => post({ type: 'openLink', url: pr.url }));
   row.appendChild(open);
-  if (pr.state === 'draft') {
+  if (!prFinished(pr)) {
     const review = el('button', 'orcha-review', 'Review');
     review.title = `Review ${pr.url} in Review Desk`;
     review.addEventListener('click', () => {
