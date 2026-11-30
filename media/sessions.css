@@ -279,7 +279,6 @@ button { font-family: inherit; }
 .text { display: flex; flex-direction: column; min-width: 0; flex-grow: 1; }
 .name { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 5px; }
 .name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.note-mark { flex-shrink: 0; color: var(--vscode-descriptionForeground); }
 .source-link {
   flex-shrink: 0;
   width: 16px;
@@ -445,45 +444,6 @@ footer {
 .menu-confirm:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
 .menu-confirm:disabled { opacity: 0.5; cursor: default; }
 
-.notes {
-  margin: 8px;
-  padding: 10px;
-  border-radius: 6px;
-  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-  background: var(--vscode-editor-background);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.notes[hidden] { display: none; }
-.notes-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
-.notes-head span { flex-grow: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.notes-summary {
-  margin-top: -4px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--vscode-foreground);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-}
-.notes-summary[hidden] { display: none; }
-.notes textarea {
-  min-height: 90px;
-  resize: vertical;
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.45;
-  padding: 8px;
-  border-radius: 3px;
-  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground);
-}
-.notes textarea:focus { outline: 1px solid var(--vscode-focusBorder); }
-.notes-foot { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--vscode-descriptionForeground); }
-
 .rename-input {
   font: inherit;
   font-size: 13px;
@@ -495,10 +455,6 @@ footer {
   outline: none;
   min-width: 0;
 }
-
-.notes.collapsed .notes-body { display: none; }
-.notes.collapsed .chev { transform: rotate(-90deg); }
-.notes-body { display: flex; flex-direction: column; gap: 8px; }
 
 .row.dragging { opacity: 0.5; }
 .row.drop-before { box-shadow: inset 0 2px 0 var(--vscode-focusBorder); }
@@ -563,45 +519,143 @@ footer {
 .row.stale .meta { font-style: italic; color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
 
 .orcha {
+  position: relative;
   flex-shrink: 0;
-  max-height: 40%;
-  display: flex;
-  flex-direction: column;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
   background: var(--vscode-sideBar-background);
   font-size: 12px;
 }
 .orcha[hidden] { display: none; }
-.orcha-line { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 6px 0 12px; flex-shrink: 0; }
-.orcha-icon { flex-shrink: 0; color: var(--vscode-descriptionForeground); }
-.orcha .stage-chip {
+.orcha-line { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px 4px 12px; box-sizing: border-box; }
+.orcha-waiting {
   flex-shrink: 0;
-  font-style: normal;
-  font-weight: 600;
   font-size: 10px;
+  font-weight: 600;
   line-height: 16px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: 9px;
-  background: var(--vscode-badge-background);
-  color: var(--vscode-badge-foreground);
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
 }
-.orcha .stage-chip[hidden] { display: none; }
-.orcha-slug { flex-shrink: 0; max-width: 40%; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.orcha-blocked { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--interrupted); }
-.orcha-blocked[hidden] { display: none; }
-.orcha-now {
+.orcha-waiting[hidden] { display: none; }
+.orcha-waiting.user { border-color: transparent; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+.orcha-next {
   flex: 1 1 0;
   min-width: 0;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+.orcha-next[hidden] { display: none; }
+.orcha-next.expanded { display: block; max-height: 30vh; overflow-y: auto; }
+.orcha-line:has(.orcha-next[hidden]) { justify-content: flex-end; }
+.orcha-blocked { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--interrupted); }
+.orcha-blocked[hidden] { display: none; }
+.orcha-pill {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  background: transparent;
+  color: var(--vscode-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.orcha-pill:hover, .orcha-pill.open { border-color: var(--vscode-focusBorder); }
+.orcha-pill .chev { transition: transform 0.1s; }
+.orcha-pill.open .chev { transform: rotate(180deg); }
+.orcha-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  right: 8px;
+  width: min(420px, calc(100% - 16px));
+  max-height: 60vh;
+  overflow-y: auto;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+  background: var(--vscode-menu-background, var(--vscode-editor-background));
+  color: var(--vscode-menu-foreground, var(--vscode-foreground));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+.orcha-menu[hidden] { display: none; }
+.orcha-section { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; }
+.orcha-section + .orcha-section { border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35)); }
+.orcha-caption { font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--vscode-descriptionForeground); }
+.orcha-blocker { line-height: 1.4; font-weight: 600; color: var(--interrupted); overflow-wrap: anywhere; }
+.orcha-pr { display: flex; align-items: flex-start; gap: 8px; }
+.pr-state {
+  flex-shrink: 0;
+  width: 40px;
+  margin-top: 1px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
   color: var(--vscode-descriptionForeground);
 }
-.orcha:not(.collapsed) .orcha-now { visibility: hidden; }
-.orcha-links { flex-shrink: 1; min-width: 0; overflow: hidden; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-#orcha-toggle { flex-shrink: 0; }
+.pr-state.ready { border-color: transparent; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+.orcha-pr-open {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.orcha-pr-open:hover .orcha-pr-title { text-decoration: underline; }
+.orcha-pr-about { display: block; margin-top: 1px; font-size: 11px; line-height: 1.4; color: var(--vscode-descriptionForeground); }
+.orcha-pr-number { margin-left: 6px; font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
+.orcha-review {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  font-size: 11px;
+  cursor: pointer;
+}
+.orcha-review:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-secondaryBackground)); }
+.orcha-merged-toggle {
+  align-self: flex-start;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  cursor: pointer;
+}
+.orcha-merged-toggle:hover { text-decoration: underline; }
+.orcha-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.orcha-worktree { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.orcha-footer {
+  padding: 8px 12px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
 .orcha-sep { color: var(--vscode-descriptionForeground); }
-.orcha-divider { width: 1px; height: 12px; margin: 0 4px; background: var(--vscode-panel-border, rgba(128, 128, 128, 0.35)); }
 .orcha-link {
   border: 0;
   padding: 0;
@@ -611,23 +665,9 @@ footer {
   cursor: pointer;
 }
 .orcha-link:hover { text-decoration: underline; color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground)); }
-.orcha .chev { flex-shrink: 0; transition: transform 0.1s; }
-.orcha.collapsed .chev { transform: rotate(-90deg); }
-.orcha-body {
-  min-height: 0;
-  overflow-y: auto;
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 4px 12px;
-  padding: 2px 12px 10px 34px;
-}
-.orcha.collapsed .orcha-body, .orcha.empty-body .orcha-body { display: none; }
-.orcha.prs-only .orcha-icon, .orcha.prs-only #orcha-toggle { display: none; }
 .orcha-field { display: contents; }
 .orcha-label { font-size: 11px; line-height: 1.5; color: var(--vscode-descriptionForeground); }
 .orcha-value { line-height: 1.5; overflow-wrap: anywhere; }
-.orcha-field.blocked .orcha-label, .orcha-field.blocked .orcha-value { color: var(--interrupted); }
-.orcha-field.blocked .orcha-value { font-weight: 600; }
 
 .brief {
   flex-shrink: 0;

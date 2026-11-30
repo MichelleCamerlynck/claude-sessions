@@ -39,6 +39,9 @@ test('reads front matter without the trailing comments, and the first status lin
     source: 'https://qargotms.slack.com/archives/C1/p2',
     current: 'Doing the thing.',
     nextStep: 'Something.',
+    next: undefined,
+    waitingOn: undefined,
+    worktrees: [],
     blockers: [],
     prs: [],
   });
@@ -80,10 +83,10 @@ slug: pw
   assert.equal(parsed.nextStep, 'Merge #12 once approved, then retarget #13.');
   assert.deepEqual(parsed.blockers, ['#12 waiting on a reviewer since 07/08, 21 days.', 'Waiting on Paul.']);
   assert.deepEqual(parsed.prs, [
-    { url: 'https://github.com/QargoTMS/backend/pull/12', state: 'ready' },
-    { url: 'https://github.com/QargoTMS/backend/pull/13', state: 'draft' },
+    { url: 'https://github.com/QargoTMS/backend/pull/12', state: 'ready', title: 'the fix' },
+    { url: 'https://github.com/QargoTMS/backend/pull/13', state: 'draft', title: 'cleanup' },
     { url: 'https://github.com/QargoTMS/backend/pull/11', state: 'merged' },
-    { url: 'https://github.com/QargoTMS/backend/pull/10' },
+    { url: 'https://github.com/QargoTMS/backend/pull/10', title: 'no state noted' },
   ]);
 });
 
@@ -121,9 +124,9 @@ test('prefers a parenthesised PR state over a bare state word', () => {
 - https://github.com/QargoTMS/backend/pull/3 — merged upstream cherry-pick
 `);
   assert.deepEqual(parsed.prs, [
-    { url: 'https://github.com/QargoTMS/backend/pull/1', state: 'draft' },
-    { url: 'https://github.com/QargoTMS/backend/pull/2', state: 'merged' },
-    { url: 'https://github.com/QargoTMS/backend/pull/3', state: 'merged' },
+    { url: 'https://github.com/QargoTMS/backend/pull/1', state: 'draft', title: 'ready to rebase after #2' },
+    { url: 'https://github.com/QargoTMS/backend/pull/2', state: 'merged', title: 'draft notes' },
+    { url: 'https://github.com/QargoTMS/backend/pull/3', state: 'merged', title: 'merged upstream cherry-pick' },
   ]);
 });
 

@@ -3,9 +3,12 @@ import * as path from 'path';
 
 export type PrState = 'draft' | 'ready' | 'merged';
 
+export type WaitingOn = 'user' | 'claude' | 'other';
+
 export interface OrchaPr {
   url: string;
   state?: PrState;
+  title?: string;
 }
 
 export interface OrchaItem {
@@ -17,6 +20,9 @@ export interface OrchaItem {
   source?: string;
   current?: string;
   nextStep?: string;
+  next?: string;
+  waitingOn?: WaitingOn;
+  worktrees: string[];
   blockers: string[];
   prs: OrchaPr[];
 }
@@ -58,14 +64,32 @@ function parsePr(line: string): OrchaPr | undefined {
   const state = (/\((?:\*\*)?(draft|ready|merged)\b/i.exec(rest) ?? /\b(draft|ready|merged)\b/i.exec(rest))?.[1].toLowerCase() as
     | PrState
     | undefined;
-  return state ? { url, state } : { url };
+  const title = prTitle(rest);
+  return { url, ...(state ? { state } : {}), ...(title ? { title } : {}) };
 }
+
+function prTitle(rest: string): string | undefined {
+  const title = plain(rest.replace(/\([^)]*\)/g, ''))
+    .replace(/^[\s—–:,-]+|[\s—–:,-]+$/g, '')
+    .trim();
+  return title && !/^(?:draft|ready|merged)$/i.test(title) ? title : undefined;
+}
+
+function frontMatterList(value: string | undefined): string[] {
+  return (value ?? '')
+    .replace(/^\[|\]$/g, '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+const WAITING_ON: WaitingOn[] = ['user', 'claude', 'other'];
 
 export function parseOrchaStatus(text: string): Omit<OrchaItem, 'folder' | 'slug'> & { slug?: string } {
   const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
   const fields: Record<string, string> = {};
   for (const line of front.split('\n')) {
-    const match = /^(\w+):\s*(.*?)(?:\s+#.*)?\s*$/.exec(line);
+    const match = /^(\w+):\s*(.*?)(?:\s+#\s.*)?\s*$/.exec(line);
     if (match) fields[match[1]] = match[2];
   }
   const current = section(text, 'Current status')
@@ -75,6 +99,7 @@ export function parseOrchaStatus(text: string): Omit<OrchaItem, 'folder' | 'slug
   const nextStep = entries(section(text, 'Next step'))[0];
   const blockers = entries(section(text, 'Blockers')).filter((line) => !isResolved(line)).map(plain);
   const prs = entries(section(text, 'PRs')).map(parsePr).filter((pr): pr is OrchaPr => Boolean(pr));
+  const waitingOn = WAITING_ON.find((value) => value === fields.waiting_on);
   return {
     slug: fields.slug,
     stage: fields.stage,
@@ -83,6 +108,9 @@ export function parseOrchaStatus(text: string): Omit<OrchaItem, 'folder' | 'slug
     source: fields.source,
     current,
     nextStep: nextStep && plain(nextStep),
+    next: fields.next && !fields.next.startsWith('<') ? fields.next : undefined,
+    waitingOn,
+    worktrees: frontMatterList(fields.worktrees),
     blockers: blockers.length === 1 && /^none\b/i.test(blockers[0]) ? [] : blockers,
     prs,
   };

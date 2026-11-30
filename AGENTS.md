@@ -10,7 +10,7 @@ Personal VS Code extension that manages Claude Code terminal sessions. Design an
 - `src/sessionsView.ts`: the webview view provider and its message protocol
 - `media/sessions.js`, `media/sessions.css`: the webview UI (plain JS, no build step)
 - `src/tmux.ts`, `src/ptyBridge.ts`: the private tmux server and the pty that attaches the selected session to the xterm pane
-- `src/actions.ts`: status, type, notes, rename and delete operations
+- `src/actions.ts`: status, type, rename and delete operations
 - Pure logic, unit tested: `claudeCommand.ts`, `naming.ts`, `lifecycle.ts`, `ordering.ts`, `restore.ts`, `fileLinks.ts`, `transcripts.ts`, `liveState.ts`
 
 ## Commands
@@ -30,7 +30,6 @@ After `install-local`, run "Developer: Reload Window" in VS Code.
 
 - Records have one writer: the extension. Hook-written live state lives in separate files (milestone 3).
 - Keep unknown record fields when rewriting a record.
-- Notes are private: never send them to a terminal or write them under `~/.claude`.
 - Webview colours come from VS Code theme variables; only state dots and type badges use fixed colours from the mockups.
 
 ## Outside this repo
