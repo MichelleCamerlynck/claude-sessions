@@ -608,6 +608,7 @@ footer {
   color: var(--vscode-descriptionForeground);
 }
 .pr-state.ready { border-color: transparent; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+.orcha-pr.finished { opacity: 0.55; }
 .orcha-pr-open {
   flex: 1 1 0;
   min-width: 0;

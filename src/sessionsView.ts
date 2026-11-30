@@ -45,7 +45,7 @@ import {
   readOrchaItem,
   supportsOrchaLink,
 } from './orcha';
-import { PrTitles } from './prTitles';
+import { PrDetails } from './prDetails';
 import { collectCreatedPrs, CreatedPrs, emptyCreatedPrs } from './createdPrs';
 import { sessionsToRestore } from './restore';
 import {
@@ -247,7 +247,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private orcha?: { item: OrchaItem; statusModifiedAt?: number };
   private readonly orchaScans = new Map<string, { offset: number; mentions: OrchaMentions; created: CreatedPrs }>();
   private orchaScanning = false;
-  private readonly prTitles = new PrTitles(() => this.render());
+  private readonly prDetails = new PrDetails(() => this.render());
   private readonly disposables: vscode.Disposable[];
   private tmuxVersionCheckedAt = 0;
   private tmuxVersionChecking = false;
@@ -655,7 +655,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
   }
 
   private namedPrs(prs: OrchaPr[]) {
-    return prs.map((pr) => ({ ...pr, githubTitle: this.prTitles.get(pr.url) }));
+    return prs.map((pr) => {
+      const detail = this.prDetails.get(pr.url);
+      return { ...pr, githubTitle: detail?.title, state: detail?.state ?? pr.state };
+    });
   }
 
   private async openOrchaWorktree(worktree: string): Promise<void> {

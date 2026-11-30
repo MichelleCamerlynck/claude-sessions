@@ -699,8 +699,16 @@ function prNumber(pr) {
   return number ? `#${number}` : pr.url.replace(/^https?:\/\//, '');
 }
 
+const prFinished = (pr) => pr.state === 'merged' || pr.state === 'closed';
+
+function finishedLabel(prs) {
+  const closed = prs.filter((pr) => pr.state === 'closed').length;
+  const merged = prs.length - closed;
+  return [merged && `${merged} merged`, closed && `${closed} closed`].filter(Boolean).join(', ');
+}
+
 function orchaPrRow(pr) {
-  const row = el('div', 'orcha-pr');
+  const row = el('div', `orcha-pr${prFinished(pr) ? ' finished' : ''}`);
   row.appendChild(el('span', `pr-state ${pr.state ?? 'unknown'}`, pr.state ?? 'pr'));
   const open = el('button', 'orcha-pr-open');
   open.title = pr.url;
@@ -734,12 +742,12 @@ function orchaMenuSections() {
   if (orcha.blockers.length) {
     sections.push(orchaMenuSection('Blocked', orcha.blockers.map((blocker) => el('div', 'orcha-blocker', blocker))));
   }
-  const openPrs = orcha.prs.filter((pr) => pr.state !== 'merged');
-  const merged = orcha.prs.filter((pr) => pr.state === 'merged');
+  const openPrs = orcha.prs.filter((pr) => !prFinished(pr));
+  const merged = orcha.prs.filter(prFinished);
   if (orcha.prs.length) {
     const children = openPrs.map(orchaPrRow);
     if (merged.length) {
-      const toggle = el('button', 'orcha-merged-toggle', `${merged.length} merged, ${orchaMergedShown ? 'hide' : 'show'}`);
+      const toggle = el('button', 'orcha-merged-toggle', `${finishedLabel(merged)}, ${orchaMergedShown ? 'hide' : 'show'}`);
       toggle.addEventListener('click', () => {
         orchaMergedShown = !orchaMergedShown;
         syncOrcha();
@@ -803,7 +811,7 @@ function syncOrcha() {
   const marker = document.getElementById('orcha-blocked');
   marker.hidden = !orcha.blockers.length;
   marker.title = orcha.blockers.length ? `Blocked: ${orcha.blockers.join(' · ')}` : '';
-  const openCount = orcha.prs.filter((pr) => pr.state !== 'merged').length;
+  const openCount = orcha.prs.filter((pr) => !prFinished(pr)).length;
   document.getElementById('orcha-menu-label').textContent = openCount ? `${openCount} PR${openCount === 1 ? '' : 's'}` : orcha.prs.length ? 'PRs' : 'Details';
   const toggle = document.getElementById('orcha-menu-toggle');
   toggle.setAttribute('aria-expanded', String(orchaMenuOpen));
