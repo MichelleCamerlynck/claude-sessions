@@ -1,4 +1,6 @@
 const USAGE_RANGES = [0, 7, 30, 90];
+const USAGE_HISTORY_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const USAGE_CAUSES = {
   start: 'Session start',
   idle: 'Idle past TTL',
@@ -30,6 +32,7 @@ const WAKE_TOOLTIP = 'Cache expired. Your next message re-sends all of it.';
 function createUsageView({ post, saved, persist, onClose, onUnit }) {
   let unit = saved?.unit === 'tok' ? 'tok' : 'usd';
   let range = USAGE_RANGES.includes(saved?.range) ? saved.range : 30;
+  let offset = 0;
   let chart = saved?.chart === 'model' ? 'model' : 'type';
   let topTab = USAGE_TOP_TABS.some(([key]) => key === saved?.top) ? saved.top : 'sessions';
   let report = null;
@@ -63,9 +66,13 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
     isOpen = true;
     root.hidden = false;
     document.body.classList.add('usage-open');
-    post({ type: 'loadUsage', rangeDays: range });
+    load();
     render();
     root.querySelector('.usage-back')?.focus();
+  }
+
+  function load() {
+    post({ type: 'loadUsage', rangeDays: range, offset });
   }
 
   function close() {
@@ -104,6 +111,45 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
     return group;
   }
 
+  function periodLabel() {
+    if (!offset) return range ? `Last ${range} days` : 'Today';
+    if (!range) {
+      const day = new Date();
+      day.setDate(day.getDate() - offset);
+      return day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    }
+    const to = Date.now() - offset * range * DAY_MS;
+    return `${shortDate(to - range * DAY_MS)} – ${shortDate(to)}`;
+  }
+
+  function stepButton(label, path, next, disabled) {
+    const button = h('button', 'icon-button');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.disabled = disabled;
+    button.appendChild(svgIcon(path, 14));
+    button.addEventListener('click', () => {
+      offset = next;
+      load();
+      render();
+      document.querySelector(`[aria-label="${label}"]:not(:disabled)`)?.focus();
+    });
+    return button;
+  }
+
+  function periodNav() {
+    const nav = h('div', 'usage-period');
+    nav.setAttribute('role', 'group');
+    nav.setAttribute('aria-label', 'Period');
+    const max = maxOffset(range);
+    nav.append(
+      stepButton('Earlier period', 'M10 4l-4 4 4 4', offset + 1, offset >= max),
+      h('span', 'usage-period-label', periodLabel()),
+      stepButton('Later period', 'M6 4l4 4-4 4', offset - 1, offset <= 0),
+    );
+    return nav;
+  }
+
   function header() {
     const head = h('header', 'usage-head');
     const back = h('button', 'icon-button usage-back');
@@ -115,14 +161,20 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
       back,
       h('h1', '', 'Token usage'),
       segmented('Show costs in', [['usd', '$'], ['tok', 'Tokens']], unit, setUnit),
+    );
+    if (maxOffset(range)) head.appendChild(periodNav());
+    head.appendChild(
       segmented(
         'Time range',
         USAGE_RANGES.map((days) => [days, days ? `${days}d` : 'Today']),
         range,
         (days) => {
           range = days;
+          offset = 0;
           persist();
-          post({ type: 'loadUsage', rangeDays: range });
+          load();
+          render();
+          document.querySelector('[aria-label="Time range"] [aria-pressed="true"]')?.focus();
         },
       ),
     );
@@ -185,7 +237,7 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
     };
     const node = h('div', 'usage-tiles');
     node.append(
-      tile('Spend', fmt(t.spend), unit === 'usd' ? (report.rangeDays ? `~${money(t.perDay.usd)}/day · API-equivalent` : 'Since midnight · API-equivalent') : `${percent(t.readShare)} cache read`),
+      tile('Spend', fmt(t.spend), unit === 'usd' ? (report.rangeDays ? `~${money(t.perDay.usd)}/day · API-equivalent` : report.offset ? 'API-equivalent' : 'Since midnight · API-equivalent') : `${percent(t.readShare)} cache read`),
       tile('Rewrites', fmt(t.rewrites), `${percent(t.rewriteShare)} of Opus cache writes`, 'alert'),
       tile('Fable', fmt(t.fable), `${percent(t.fableMainShare)} from switched sessions`, 'warn'),
       tile('Context', tokenCount(t.avgContext), 'avg per request'),
@@ -493,14 +545,14 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
     } else {
       body.append(
         tiles(),
-        wakeBlock(),
+        ...(report.offset ? [] : [wakeBlock()]),
         spendBlock(),
         two(rewriteBlock(), contextBlock()),
         topBlock(),
         two(fableBlock(), baselineBlock()),
         subagentBlock(),
       );
-      if (report.rangeDays !== range) body.classList.add('usage-stale');
+      if (report.rangeDays !== range || report.offset !== offset) body.classList.add('usage-stale');
     }
     root.replaceChildren(header(), body);
     root.scrollTop = scrollTop;
@@ -512,6 +564,14 @@ function createUsageView({ post, saved, persist, onClose, onUnit }) {
   });
 
   return { state, update, open, close, isOpen: () => isOpen };
+}
+
+function maxOffset(range) {
+  return range ? Math.floor(USAGE_HISTORY_DAYS / range) - 1 : USAGE_HISTORY_DAYS - 1;
+}
+
+function shortDate(t) {
+  return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
 function money(usd) {

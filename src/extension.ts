@@ -188,6 +188,9 @@ export function activate(context: vscode.ExtensionContext): void {
       await view.select(args.sessionId, 'open-command');
       return true;
     }),
+    vscode.commands.registerCommand('claudeSessions.sendToSession', (args?: { sessionId?: string; text?: string }) =>
+      args?.sessionId && args.text ? view.sendToSession(args.sessionId, args.text) : 'unknown',
+    ),
     vscode.commands.registerCommand('claudeSessions.resumeExisting', () => resumeExisting()),
     vscode.commands.registerCommand('claudeSessions.newSessionForOrcha', () => sessionForOrcha()),
     vscode.commands.registerCommand('claudeSessions.nextNeedingYou', () => view.jumpToNextNeedingYou()),

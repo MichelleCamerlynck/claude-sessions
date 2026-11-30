@@ -8,7 +8,8 @@ const CACHE_VERSION = 1;
 const REWRITE_MIN_WRITE = 20_000;
 export const HOUR_MS = 3_600_000;
 const FIVE_MIN_MS = 300_000;
-const MAX_AGE_MS = 90 * 24 * HOUR_MS;
+export const MAX_AGE_DAYS = 90;
+const MAX_AGE_MS = MAX_AGE_DAYS * 24 * HOUR_MS;
 
 export type RewriteCause = 'start' | 'idle' | 'modelSwitch' | 'compaction' | 'other';
 

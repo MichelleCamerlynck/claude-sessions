@@ -2,10 +2,12 @@ import { execFile } from 'child_process';
 import * as os from 'os';
 
 export const SOCKET = 'claude-sessions';
+const TYPE_SETTLE_MS = 300;
 export const SESSION_ENV = 'CLAUDE_SESSIONS_ID';
 
 export function tmuxEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, LANG: process.env.LANG || 'en_US.UTF-8', TERM: 'xterm-256color' };
+  const path = ['/opt/homebrew/bin', '/usr/local/bin', process.env.PATH].filter(Boolean).join(':');
+  return { ...process.env, PATH: path, LANG: process.env.LANG || 'en_US.UTF-8', TERM: 'xterm-256color' };
 }
 
 function shellRunning(claudeCommand: string): string[] {
@@ -27,6 +29,8 @@ export function versionMismatch(server: string | undefined, client: string | und
 }
 
 export class Tmux {
+  readonly startedAt = new Map<string, number>();
+
   constructor(
     private readonly configPath: string,
     private readonly socket = SOCKET,
@@ -64,6 +68,7 @@ export class Tmux {
       '-e', 'FORCE_HYPERLINK=1',
       ...shellRunning(claudeCommand),
     ]);
+    this.startedAt.set(sessionId, Date.now());
   }
 
   async respawn(sessionId: string, cwd: string, claudeCommand: string): Promise<void> {
@@ -75,11 +80,23 @@ export class Tmux {
       '-e', 'FORCE_HYPERLINK=1',
       ...shellRunning(claudeCommand),
     ]);
+    this.startedAt.set(sessionId, Date.now());
   }
 
   async sendLine(sessionId: string, text: string): Promise<void> {
     await this.run(['send-keys', '-t', sessionId, '-l', text]);
     await this.run(['send-keys', '-t', sessionId, 'Enter']);
+  }
+
+  async typeLineAfterSettle(sessionId: string, text: string): Promise<void> {
+    await this.run(['send-keys', '-t', sessionId, '-l', '--', text]);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, TYPE_SETTLE_MS));
+      await this.run(['send-keys', '-t', sessionId, 'Enter']);
+    } catch (error) {
+      await this.run(['send-keys', '-t', sessionId, 'C-u']).catch(() => undefined);
+      throw error;
+    }
   }
 
   screen(sessionId: string): Promise<string> {

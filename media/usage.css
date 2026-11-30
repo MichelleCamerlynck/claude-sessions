@@ -46,6 +46,11 @@ body.usage-open .layout { visibility: hidden; }
 .usage-seg button:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2)); }
 .usage-seg button.on { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
 .usage-seg button:focus-visible, .usage-tabs button:focus-visible, .usage-lnk:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.usage-period { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.usage-period .icon-button { width: 20px; height: 20px; color: var(--u-muted); }
+.usage-period .icon-button:disabled { opacity: 0.4; cursor: default; background: transparent; }
+.usage-period .icon-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.usage-period-label { min-width: 72px; text-align: center; color: var(--u-muted); font-size: 11px; white-space: nowrap; }
 
 .usage-body { display: grid; gap: 14px; padding: 12px; max-width: 760px; }
 .usage-body.usage-stale { opacity: 0.6; }

@@ -24,6 +24,8 @@ npm run install-local # compile, package claude-sessions.vsix, install into VS C
 
 After `install-local`, run "Developer: Reload Window" in VS Code.
 
+- Externally callable: `claudeSessions.sendToSession({ sessionId, text })` pastes one line into a session's tmux pane once it is not busy, and resolves `'sent' | 'closed' | 'unknown'`.
+
 ## Rules
 
 - Records have one writer: the extension. Hook-written live state lives in separate files (milestone 3).

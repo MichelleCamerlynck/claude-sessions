@@ -9,7 +9,8 @@ import { AttentionInput, isStale, needsAttention, nextNeedingAttention } from '.
 import { resolveFileRef } from './fileLinks';
 import { isWebUrl, linkKind, linkLabel, linksOf, mergeLinks } from './links';
 import { effectiveState, pauseDue, interruptsTurn, windDownAction } from './lifecycle';
-import { claudeSessionChange, Live, readLive } from './liveState';
+import { claudeSessionChange, Live, LIVE_DIR, readLive } from './liveState';
+import { availability, freshSinceStart, SendQueue, SendResult } from './sendQueue';
 import { claudeCommand, resumeId } from './claudeCommand';
 import { autoName, autoNameChange, newestTitle, pickDisplayName } from './naming';
 import { typeChange, wantsInferredType } from './autoType';
@@ -101,7 +102,7 @@ type ViewMessage =
   | { type: 'todoAdd'; text: string }
   | { type: 'todoDone'; id: string }
   | { type: 'todoMove'; id: string; beforeId?: string; afterId?: string }
-  | { type: 'loadUsage'; rangeDays: number }
+  | { type: 'loadUsage'; rangeDays: number; offset: number }
   | { type: 'closeUsage' }
   | { type: 'freshOrcha'; id: string };
 
@@ -255,6 +256,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
   private readonly usagePoll: NodeJS.Timeout;
   private usageOpen = false;
   private usageRange = 30;
+  private usageOffset = 0;
+  private readonly sendQueue = new SendQueue();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -385,6 +388,23 @@ export class SessionsView implements vscode.WebviewViewProvider {
     if (this.selected === id) this.view?.webview.postMessage({ type: 'focusTerminal' });
   }
 
+  sendToSession(id: string, text: string): Promise<SendResult> {
+    if (!this.store.get(id)) return Promise.resolve('unknown');
+    const result = this.sendQueue.enqueue(id, text.replace(/\s*[\r\n]+\s*/g, ' '));
+    this.flushSendQueue();
+    return result;
+  }
+
+  private flushSendQueue(): void {
+    const now = Date.now();
+    const availabilityOf = (id: string) => {
+      const updatedAt = Date.parse(this.live.get(id)?.updatedAt ?? '');
+      const fresh = freshSinceStart(this.tmux.startedAt.get(id), Number.isNaN(updatedAt) ? modifiedAt(path.join(LIVE_DIR, `${id}.json`)) : updatedAt, now);
+      return availability(this.running.has(id), this.store.get(id)?.status ?? 'done', this.stateOf(id), fresh);
+    };
+    this.sendQueue.flush(availabilityOf, (id, text) => this.tmux.typeLineAfterSettle(id, text)).catch(() => undefined);
+  }
+
   async confirmIfBusy(id: string, action: string, detail: string): Promise<boolean> {
     const state = this.stateOf(id);
     if (state !== 'working' && state !== 'background' && state !== 'blocked') return true;
@@ -412,6 +432,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       }),
     );
     this.hidePings(previous);
+    this.flushSendQueue();
     this.trackClaudeSessions();
     if ([...previous].some(([id, state]) => state === 'working' && this.stateOf(id) !== 'working')) this.usage.refresh();
     this.watchTranscripts();
@@ -1500,6 +1521,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       case 'loadUsage':
         this.usageOpen = true;
         this.usageRange = message.rangeDays;
+        this.usageOffset = message.offset;
         this.postUsage();
         this.usage.refresh();
         break;
@@ -1649,7 +1671,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       status: record.status,
       busy: this.turnRunning(record.id),
     }));
-    const report = buildReport(data.rows, { now: Date.now(), rangeDays: this.usageRange, sessions, titles: data.titles, ...this.usageSettings() });
+    const report = buildReport(data.rows, { now: Date.now(), rangeDays: this.usageRange, offset: this.usageOffset, sessions, titles: data.titles, ...this.usageSettings() });
     this.view?.webview.postMessage({ type: 'usage', report, scanning: this.usage.progress });
   }
 

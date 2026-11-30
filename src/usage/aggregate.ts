@@ -1,4 +1,4 @@
-import { HOUR_MS, Request, RewriteCause, UsageRow } from './scan';
+import { HOUR_MS, MAX_AGE_DAYS, Request, RewriteCause, UsageRow } from './scan';
 
 export interface Price {
   input: number;
@@ -49,6 +49,7 @@ export interface SessionInfo {
 export interface ReportOptions {
   now: number;
   rangeDays: number;
+  offset: number;
   prices: Prices;
   sessions: SessionInfo[];
   titles: Record<string, string>;
@@ -66,6 +67,7 @@ export interface TopRow {
 
 export interface UsageReport {
   rangeDays: number;
+  offset: number;
   requests: number;
   tiles: {
     spend: Amount;
@@ -158,10 +160,10 @@ export function startOfWeek(t: number): number {
 
 type Granularity = 'hour' | 'day' | 'week';
 
-function bucketStarts(from: number, now: number, granularity: Granularity): number[] {
+function bucketStarts(from: number, to: number, granularity: Granularity): number[] {
   const starts: number[] = [];
   const date = new Date(granularity === 'week' ? startOfWeek(from) : startOfDay(from));
-  while (date.getTime() <= now) {
+  while (date.getTime() < to) {
     starts.push(date.getTime());
     if (granularity === 'hour') date.setHours(date.getHours() + 1);
     else date.setDate(date.getDate() + (granularity === 'day' ? 1 : 7));
@@ -181,6 +183,23 @@ function dayLabel(t: number): string {
 
 function hourLabel(t: number): string {
   return new Date(t).toTimeString().slice(0, 5);
+}
+
+export function maxOffset(rangeDays: number): number {
+  return rangeDays ? Math.floor(MAX_AGE_DAYS / rangeDays) - 1 : MAX_AGE_DAYS - 1;
+}
+
+function period(now: number, rangeDays: number, offset: number): { from: number; to: number } {
+  if (rangeDays) {
+    const to = now - offset * rangeDays * DAY_MS;
+    return { from: to - rangeDays * DAY_MS, to };
+  }
+  const start = new Date(startOfDay(now));
+  start.setDate(start.getDate() - offset);
+  if (!offset) return { from: start.getTime(), to: now };
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  return { from: start.getTime(), to: end.getTime() };
 }
 
 export function lastReset(now: number, day: string, time: string): number {
@@ -246,16 +265,17 @@ function mergeTotals(target: SessionTotals | undefined, totals: SessionTotals): 
 
 export function buildReport(rows: UsageRow[], options: ReportOptions): UsageReport {
   const { now, rangeDays, prices } = options;
+  const offset = Math.min(Math.max(0, Math.floor(options.offset)), maxOffset(rangeDays));
   const today = rangeDays === 0;
-  const from = today ? startOfDay(now) : now - rangeDays * DAY_MS;
+  const { from, to } = period(now, rangeDays, offset);
   const days = today ? 1 : rangeDays;
   const sessionsById = new Map(options.sessions.map((session) => [session.claudeSessionId, session]));
   const daily = rangeDays <= 7;
-  const starts = bucketStarts(from, now, today ? 'hour' : daily ? 'day' : 'week');
+  const starts = bucketStarts(from, to, today ? 'hour' : daily ? 'day' : 'week');
   const buckets: UsageReport['buckets'] = starts.map((start, i) => ({
     start,
     label: today ? hourLabel(start) : dayLabel(start),
-    partial: i === starts.length - 1,
+    partial: offset === 0 && i === starts.length - 1,
     byType: { input: zero(), write: zero(), read: zero(), output: zero() },
     byModel: { opus: zero(), sonnet: zero(), haiku: zero(), fable: zero(), other: zero() },
   }));
@@ -276,7 +296,7 @@ export function buildReport(rows: UsageRow[], options: ReportOptions): UsageRepo
   const fableBySession = new Map<string, number>();
   const sessionTotals = new Map<string, SessionTotals>();
   const subagentGroups = new Map<string, { type: string; model: string; runs: Set<string>; total: Amount; opusUsd: number; sonnetUsd: number }>();
-  const baselineFrom = Math.min(from, now - BASELINE_MIN_DAYS * DAY_MS);
+  const baselineFrom = Math.min(period(now, rangeDays, 0).from, now - BASELINE_MIN_DAYS * DAY_MS);
   const baselineStarts = bucketStarts(baselineFrom, now, 'week');
   const baselineByWeek = baselineStarts.map(() => [] as number[]);
   const baselineInRange: number[] = [];
@@ -285,10 +305,10 @@ export function buildReport(rows: UsageRow[], options: ReportOptions): UsageRepo
   for (const row of rows) {
     const price = priceFor(row.model, prices);
     const family = familyOf(row.model);
-    if (row.fresh && !row.agent && row.t >= baselineFrom) {
-      const week = bucketIndex(baselineStarts, row.t);
+    if (row.fresh && !row.agent) {
+      const week = row.t >= baselineFrom ? bucketIndex(baselineStarts, row.t) : -1;
       if (week >= 0) baselineByWeek[week].push(row.ctx);
-      if (row.t >= from) {
+      if (row.t >= from && row.t < to) {
         baselineInRange.push(row.ctx);
         baselineCostInRange.push(price ? (row.ctx * price.input * 2) / 1e6 : 0);
       }
@@ -301,7 +321,7 @@ export function buildReport(rows: UsageRow[], options: ReportOptions): UsageRepo
       add(row.agent ? fableWeekSub : fableWeekMain, usd, tokenTotal);
       if (!row.agent) fableBySession.set(row.session, (fableBySession.get(row.session) ?? 0) + 1);
     }
-    if (row.t < from || row.t > now) continue;
+    if (row.t < from || row.t >= to) continue;
 
     requests++;
     add(total, usd, tokenTotal);
@@ -379,6 +399,7 @@ export function buildReport(rows: UsageRow[], options: ReportOptions): UsageRepo
 
   return {
     rangeDays,
+    offset,
     requests,
     tiles: {
       spend: total,
